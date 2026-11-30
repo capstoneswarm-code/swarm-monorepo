@@ -45,7 +45,7 @@ class NavVelocity:
         half = self.track_width / 2.0
         left, right = linear - angular * half, linear + angular * half
         # A common scale keeps the path curvature when applying hardware caps.
-        ratios = [1.0, abs(linear) / 1.000, abs(angular) / 0.8,
+        ratios = [1.0, abs(linear) / 1.000, abs(angular) / 2.0,
                   max(abs(left), abs(right)) / 1.150]
         scale = max(ratios)
         if not math.isfinite(scale):
