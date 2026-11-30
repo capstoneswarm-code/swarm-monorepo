@@ -1,0 +1,10 @@
+[
+  {
+    "path": "nav2_params_swarm1.yaml",
+    "previously_existed": true
+  },
+  {
+    "path": "nav2.generated.swarm1.yaml",
+    "previously_existed": true
+  }
+]
