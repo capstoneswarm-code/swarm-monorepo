@@ -36,11 +36,11 @@ def generate_launch_description():
         "base_frame": "base_link",
         "map_frame": "map",
         "scan_topic": "/scan",
-        "resolution": 0.05,
+        "resolution": 0.02,
         "map_update_interval": 1.0,
         "minimum_time_interval": 0.1,
-        "minimum_travel_distance": 0.05,
-        "minimum_travel_heading": 0.05,
+        "minimum_travel_distance": 0.02,
+        "minimum_travel_heading": 0.02,
         "use_map_saver": True,
     })
 
