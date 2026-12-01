@@ -38,8 +38,8 @@ controller_server:
       stateful: true
     FollowPath:
       plugin: nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
-      desired_linear_vel: 1.0
-      lookahead_dist: 0.7
+      desired_linear_vel: 0.5
+      lookahead_dist: 2.0
       use_velocity_scaled_lookahead_dist: false
       min_approach_linear_velocity: 0.12
       approach_velocity_scaling_dist: 0.6
@@ -73,8 +73,8 @@ controller_server:
       stateful: true
     HomeFollowPath:
       plugin: nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
-      desired_linear_vel: 1.0
-      lookahead_dist: 0.7
+      desired_linear_vel: 0.5
+      lookahead_dist: 2.0
       use_velocity_scaled_lookahead_dist: false
       min_approach_linear_velocity: 0.12
       approach_velocity_scaling_dist: 0.6
@@ -219,11 +219,11 @@ velocity_smoother:
     - 0.0
     - -2.0
     max_accel:
-    - 0.6
+    - 1.0
     - 0.0
     - 1.2
     max_decel:
-    - -0.6
+    - -1.0
     - 0.0
     - -1.6
     deadband_velocity:

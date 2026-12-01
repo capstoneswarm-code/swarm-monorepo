@@ -34,7 +34,7 @@ def configured_params(defaults, radius):
     config = yaml.safe_load(defaults.read_text())
     for name in ("local_costmap", "global_costmap"):
         params = config[name][name]["ros__parameters"]
-        clearance = radius + 0.09 if name == "global_costmap" else radius
+        clearance = radius + 0.04 if name == "global_costmap" else radius
         params["robot_radius"] = clearance
         if name == "global_costmap":
             params["obstacle_layer"]["footprint_clearing_enabled"] = False
@@ -94,7 +94,7 @@ def bringup(context):
     )
     explorer = ExecuteProcess(
         cmd=[sys.executable, "-u", str(FOLDER / "frontier_explorer.py"),
-             "--radius", str(radius + 0.09)],
+             "--radius", str(radius + 0.04)],
         output="screen", name="frontier_explorer",
         condition=IfCondition(LaunchConfiguration("explore")),
     )

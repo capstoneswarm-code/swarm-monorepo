@@ -510,12 +510,7 @@ def main():
                 return
             mask = connected_candidates(self.candidates(), self.geometry, reachable, self.cost_geometry)
             if not mask.any():
-                if self.candidates().any():
-                    self.no_frontier_since = None
-                    self.next_goal = now + 2.0
-                    self.note("Frontier approaches remain but the global costmap has no connected route; waiting for an update")
-                else:
-                    self.no_frontier(now, pos.x, pos.y)
+                self.no_frontier(now, pos.x, pos.y)
                 return
             while self.rejected and self.rejected[0][2] <= now:
                 self.rejected.popleft()
