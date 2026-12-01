@@ -166,6 +166,18 @@ def arrival_heading(path, fallback):
     return fallback
 
 
+def transient_navigation_failure(status, code, message='', cancel_reason=''):
+    """An action status alone does not establish that a destination is blocked."""
+    if status == 5:  # action_msgs/GoalStatus.STATUS_CANCELED
+        return True
+    text = (str(message) + ' ' + str(cancel_reason)).lower()
+    # Controller/planner TF_ERROR and newer navigator TF_ERROR values.
+    return (code in (102, 202, 9002)
+            or any(word in text for word in (
+                'extrapolat', 'unable to transform', 'failed to transform',
+                'transform lookup', 'tf error', 'tf_error', 'map or map pose stale')))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--radius", required=True, type=float)
@@ -400,11 +412,25 @@ def main():
             self.status_pub.publish(String(data="Navigating"))
             self.goal_pub.publish(request.pose)
 
+            self._cancel_reason = ""
             self.stop_window.start_goal(now)
             self.future = self.navigate.send_goal_async(request)
             self.phase, self.phase_since = "nav_handle", now
 
         def finish(self, now, message, *, reached=False, retry=True):
+            # Infrastructure failures and cancellations do not imply blocked space.
+            if not reached and not retry:
+                if self.returning_home:
+                    self.home_attempts = max(0, self.home_attempts - 1)
+                self.returning_home = False
+                self.future = self._goal_handle = self.goal = None
+                self.phase = "idle"
+                self.cancel_since = None
+                self.no_frontier_since = None
+                self.next_goal = now + 1.0
+                self.idle_message = None
+                self.note(message)
+                return
             if self.returning_home:
                 self.returning_home = False
                 self.future = self._goal_handle = self.goal = None
@@ -483,7 +509,12 @@ def main():
                 return
             mask = connected_candidates(self.candidates(), self.geometry, reachable, self.cost_geometry)
             if not mask.any():
-                self.no_frontier(now, pos.x, pos.y)
+                if self.candidates().any():
+                    self.no_frontier_since = None
+                    self.next_goal = now + 2.0
+                    self.note("Frontier approaches remain but the global costmap has no connected route; waiting for an update")
+                else:
+                    self.no_frontier(now, pos.x, pos.y)
                 return
             while self.rejected and self.rejected[0][2] <= now:
                 self.rejected.popleft()
@@ -494,6 +525,22 @@ def main():
             self.goal = choose_goal(mask, self.geometry, pos.x, pos.y, excluded,
                                     max(0.8, args.radius * 1.5), yaw)
             if self.goal is None:
+                # Test the same candidates without temporary exclusion circles.
+                # Do not mistake cooldowns (60/120 s) for completed exploration.
+                available_later = choose_goal(
+                    mask, self.geometry, pos.x, pos.y, [], 0.0, yaw)
+                if available_later is not None:
+                    expiries = [expiry for _, _, expiry
+                                in list(self.excluded) + list(self.rejected)
+                                if expiry > now]
+                    if expiries:
+                        self.no_frontier_since = None
+                        self.next_goal = now + 1.0
+                        remaining = max(0, min(expiries) - now)
+                        self.note(
+                            f"Frontiers temporarily excluded; next cooldown expires "
+                            f"in {remaining:.0f} s. Continuing exploration afterward.")
+                        return
                 self.no_frontier(now, pos.x, pos.y)
                 return
             self.no_frontier_since = None
@@ -508,6 +555,7 @@ def main():
             self.get_logger().info(f"Exploring toward map ({self.goal[0]:.2f}, {self.goal[1]:.2f}) m")
             self.status_pub.publish(String(data="Navigating"))
             self.goal_pub.publish(request.pose)
+            self._cancel_reason = ""
             self.stop_window.start_goal(now)
             self.future = self.navigate.send_goal_async(request)
             self.phase, self.phase_since = "nav_handle", now
@@ -528,6 +576,7 @@ def main():
                             reason = "goal timeout"
                         if reason:
                             self.get_logger().warn(f"Canceling goal: {reason}")
+                            self._cancel_reason = reason
                             self._goal_handle.cancel_goal_async()
                             self.cancel_since = now
                 elif now-self.phase_since > 10.0:
@@ -545,9 +594,23 @@ def main():
                 self.phase_since = now
             else:
                 reached = reply.status == GoalStatus.STATUS_SUCCEEDED
-                message = ("Reached frontier approach" if reached
-                           else f"Navigation ended with status {reply.status}; skipping goal for 60 s")
-                self.finish(now, message, reached=reached)
+                result = reply.result
+                code = int(getattr(result, 'error_code', 0))
+                detail = str(getattr(result, 'error_msg', ''))
+                transient = (not reached and transient_navigation_failure(
+                    reply.status, code, detail, getattr(self, '_cancel_reason', '')))
+                if reached:
+                    message = "Reached frontier approach"
+                elif transient:
+                    message = (
+                        f"Navigation interrupted (status={reply.status}, error={code}): "
+                        f"{detail or getattr(self, '_cancel_reason', '') or 'canceled'}. "
+                        "No frontier excluded; retry after 1 s when navigation data is fresh.")
+                else:
+                    message = (
+                        f"Navigation failed (status={reply.status}, error={code}): "
+                        f"{detail or 'unspecified failure'}; goal excluded for 60 s")
+                self.finish(now, message, reached=reached, retry=not transient)
 
     rclpy.init(args=[])
     node = Explorer()

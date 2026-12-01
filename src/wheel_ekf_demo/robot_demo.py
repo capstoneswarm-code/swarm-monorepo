@@ -36,7 +36,7 @@ class NavVelocity:
         self.expires = -math.inf
         self.timeout = 0.30
 
-    def update(self, now, age, linear, angular):
+    def _update_without_turn_pause(self, now, age, linear, angular):
         if (not all(math.isfinite(x) for x in (age, linear, angular))
                 or not -0.05 <= age < self.timeout):
             self.wheels = (0.0, 0.0)
@@ -56,8 +56,40 @@ class NavVelocity:
         # Account for time already spent in transport as well as receipt time.
         self.expires = now + self.timeout - max(age, 0.0)
 
-    def targets(self, now):
+    def _targets_without_turn_pause(self, now):
         return self.wheels if now < self.expires else (0.0, 0.0)
+
+    # Turn-pause overlay: the existing conversion and command timeout stay intact.
+    TURN_PAUSE_S = 0.35
+    MIN_IN_PLACE_TURN_S = 0.20
+
+    def update(self, now, age, linear, angular):
+        self._update_without_turn_pause(now, age, linear, angular)
+        valid = (all(math.isfinite(v) for v in (age, linear, angular))
+                 and -0.05 <= age < self.timeout)
+        previous_update = getattr(self, '_turn_last_update', -math.inf)
+        if not valid or now - previous_update >= self.timeout:
+            self._turn_active = False
+            self._turn_pause_until = -math.inf
+        self._turn_last_update = now
+        if not valid:
+            return
+        turning = abs(linear) <= 0.02 and abs(angular) >= 0.15
+        was_turning = getattr(self, '_turn_active', False)
+        if turning and not was_turning:
+            self._turn_started = now
+        elif was_turning and not turning:
+            duration = now - self._turn_started
+            if duration >= self.MIN_IN_PLACE_TURN_S:
+                self._turn_pause_until = now + self.TURN_PAUSE_S
+        self._turn_active = turning
+
+    def targets(self, now):
+        # Never replay a velocity that has expired while the pause was active.
+        wheels = self._targets_without_turn_pause(now)
+        if now < getattr(self, '_turn_pause_until', -math.inf):
+            return (0.0, 0.0)
+        return wheels
 
 
 DRIVE_PAGE = r"""<!doctype html>
