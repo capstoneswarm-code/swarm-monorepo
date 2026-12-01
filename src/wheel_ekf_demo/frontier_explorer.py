@@ -2,6 +2,8 @@
 """Propose known-free frontier goals; let Nav2 plan and drive them."""
 
 import argparse
+import json
+from frontier_overlay import display_groups
 import math
 from pathlib import Path
 import time
@@ -227,6 +229,8 @@ def main():
             self.excluded = deque(maxlen=128)
             self.rejected = deque(maxlen=128)
             self.idle_message = None
+            self.frontier_pub = self.create_publisher(String, '/exploration/frontiers', display_qos)
+            self.frontier_timer = self.create_timer(2.0, self.publish_frontiers)
             self.timer = self.create_timer(0.25, self.step)
 
         def on_stop_state(self, msg):
@@ -312,6 +316,40 @@ def main():
             age = (self.get_clock().now().nanoseconds - stamp) * 1e-9
             return tf if abs(age) <= POSE_STALE_S else None
         
+        def publish_frontiers(self):
+            now = time.monotonic()
+            if (self.grid is None or self.costs is None
+                    or now-self.map_received > MAP_STALE_S
+                    or now-self.cost_received > 5.0):
+                return
+            tf = self.live_pose()
+            if tf is None:
+                return
+            pos = tf.transform.translation
+            key = (self.cost_revision, *grid_cell(pos.x, pos.y, self.cost_geometry))
+            if self.reach_cache is None or self.reach_cache[0] != key:
+                reachable, start_cost = costmap_reachability(
+                    self.costs, self.cost_geometry, pos.x, pos.y)
+                self.reach_cache = key, reachable, start_cost
+            _, reachable, _ = self.reach_cache
+            approaches = self.candidates()
+            connected = (np.zeros_like(approaches) if reachable is None else
+                         connected_candidates(approaches, self.geometry,
+                                              reachable, self.cost_geometry))
+            boundary = large_frontiers(
+                (self.grid == 0) & adjacent(self.grid < 0, outside=True),
+                max(3, math.ceil(0.15/self.geometry[0])))
+            excluded = [(x,y) for x,y,expiry
+                        in list(self.excluded)+list(self.rejected) if expiry > now]
+            groups = display_groups(approaches, connected, boundary,
+                                    self.geometry, pos.x, pos.y, excluded,
+                                    max(.8, args.radius*1.5))
+            payload = dict(schema=1, frame='map',
+                           stamp_ns=self.get_clock().now().nanoseconds,
+                           groups=groups)
+            self.frontier_pub.publish(String(data=json.dumps(
+                payload, separators=(',', ':'), allow_nan=False)))
+
         def no_frontier(self, now, x, y):
             if self.no_frontier_since is None:
                 self.no_frontier_since = now

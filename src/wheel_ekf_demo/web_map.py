@@ -49,6 +49,10 @@ class Shared:
         self.radius, self.version = radius, 0
         self.pose = self.goal = self.map_json = None
         self.status = ''
+        self.frontiers = None
+        self.frontiers_received = -math.inf
+        self.plan = None
+        self.plan_received = -math.inf
         self.run_id = ''
         self.viewer_id = str(uuid4())
         self.grid = self.meta = self.scan = None
@@ -58,7 +62,9 @@ class Shared:
     def state_unlocked(self):
         return json.dumps(dict(version=self.version, radius=self.radius,
             pose=self.pose, goal=self.goal, status=self.status,
-            run_id=self.run_id, viewer_id=self.viewer_id), allow_nan=False).encode()
+            run_id=self.run_id, viewer_id=self.viewer_id,
+            navigation=(self.plan if time.monotonic()-self.plan_received < 15.0 else None),
+            frontiers=(self.frontiers if time.monotonic()-self.frontiers_received < 6.0 else None)), allow_nan=False).encode()
 
     def state(self):
         with self.lock:
@@ -133,9 +139,68 @@ def handler_for(shared):
     return Handler
 
 
+def validate_frontiers(text, after_ns, now_ns):
+    if len(text) > 1_000_000:
+        raise ValueError('Frontier display payload too large')
+    payload = json.loads(text)
+    if not isinstance(payload, dict) or payload.get('frame') != 'map' or payload.get('schema') != 1:
+        raise ValueError('Invalid frontier frame or schema')
+    stamp = payload['stamp_ns']
+    if type(stamp) is not int or stamp < after_ns or not -.5e9 <= now_ns-stamp <= 6e9:
+        raise ValueError('Stale frontier display')
+    total = 0
+    for name in ('boundary', 'eligible', 'filtered', 'unreachable'):
+        group = payload['groups'][name]
+        if type(group['count']) is not int or group['count'] < 0:
+            raise ValueError('Invalid frontier count')
+        points = group['points']
+        if not isinstance(points, list) or len(points) > 1500 or group['count'] < len(points):
+            raise ValueError('Invalid frontier points')
+        for p in points:
+            if (not isinstance(p, list) or len(p) != 2
+                    or not all(type(v) in (int, float) and math.isfinite(v) for v in p)):
+                raise ValueError('Invalid frontier coordinate')
+        total += len(points)
+    if total > 6000:
+        raise ValueError('Too many frontier display points')
+    return payload
+
+
+def navigation_points(msg, transform=None, limit=500):
+    """Bound display payloads and transform path samples into map coordinates."""
+    count = len(msg.poses)
+    if limit < 2:
+        raise ValueError('Path display limit must be at least two')
+    indices = (range(count) if count <= limit else
+               [round(i*(count-1)/(limit-1)) for i in range(limit)])
+    points = []
+    for index in indices:
+        item = msg.poses[index]
+        if item.header.frame_id and item.header.frame_id != msg.header.frame_id:
+            raise ValueError('Mixed path frames')
+        p = item.pose.position
+        x, y, z = p.x, p.y, p.z
+        if not all(math.isfinite(v) for v in (x, y, z)):
+            raise ValueError('Non-finite path')
+        if transform is not None:
+            t, q = transform.transform.translation, transform.transform.rotation
+            # Quaternion rotation, retaining projection from tilted source frames.
+            norm = math.sqrt(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w)
+            if not math.isfinite(norm) or norm < 1e-9:
+                raise ValueError('Invalid path transform')
+            a, b, c, d = q.x/norm, q.y/norm, q.z/norm, q.w/norm
+            u, v, w = 2*(b*z-c*y), 2*(c*x-a*z), 2*(a*y-b*x)
+            x, y = x+d*u+b*w-c*v+t.x, y+d*v+c*u-a*w+t.y
+        if not math.isfinite(x) or not math.isfinite(y):
+            raise ValueError('Invalid transformed path')
+        points.append([round(x, 4), round(y, 4)])
+    return points
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8765)
+    parser.add_argument('--plan-topic', default='/plan', help='Nav2 nav_msgs/Path topic')
     parser.add_argument('--radius', type=float, default=0.14, help='Actual chassis radius, m; display only')
     parser.add_argument('--domain-id', type=int, default=None, help='Default: ROS_DOMAIN_ID, otherwise swarm1=79 / swarm2=78')
     args = parser.parse_args()
@@ -149,7 +214,7 @@ def main():
         parser.error('Use a valid port and positive radius')
     import rclpy
     from geometry_msgs.msg import PoseStamped
-    from nav_msgs.msg import OccupancyGrid
+    from nav_msgs.msg import OccupancyGrid, Path as NavPath
     from std_msgs.msg import String
     from sensor_msgs.msg import LaserScan
     from rclpy.qos import qos_profile_sensor_data
@@ -181,6 +246,13 @@ def main():
             self.map_timer = self.create_timer(1.0, self.render_map)
             self.scan_sub = self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
             self.scan_timer = self.create_timer(1.0, self.render_scan)
+            self.plan_pending = None
+            self.plan_sub = self.create_subscription(
+                NavPath, args.plan_topic, self.on_plan,
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+            self.plan_timer = self.create_timer(0.5, self.render_plan)
+            self.frontier_sub = self.create_subscription(
+                String, '/exploration/frontiers', self.on_frontiers, display_qos)
 
         def on_map(self, msg):
             if (msg.header.frame_id == 'map' and msg.info.width and msg.info.height
@@ -193,24 +265,29 @@ def main():
             if msg.header.frame_id == 'map':
                 with shared.lock:
                     shared.goal = dict(x=msg.pose.position.x, y=msg.pose.position.y)
+                    shared.plan = None
 
         def on_run(self, msg):
             with shared.lock:
                 if shared.run_id == msg.data:
                     return
                 shared.run_id = msg.data
-                shared.pose = shared.goal = None
+                shared.pose = shared.goal = shared.plan = shared.frontiers = None
+                shared.frontiers_received = -math.inf
+                shared.plan_received = -math.inf
                 shared.status = 'New run: waiting for fresh pose'
                 shared.grid = shared.meta = shared.map_json = shared.scan = None
                 shared.snapshots.clear()
                 shared.version += 1
-            self.pending = self.scan_pending = None
+            self.pending = self.scan_pending = self.plan_pending = None
             self.previous_grid = self.previous_geometry = None
             self.pose_after_ns = self.get_clock().now().nanoseconds
 
         def on_status(self, msg):
             with shared.lock:
                 shared.status = msg.data
+                if msg.data != 'Navigating':
+                    shared.plan = None
 
         def publish_pose(self):
             try:
@@ -234,6 +311,43 @@ def main():
             except (TransformException, ValueError):
                 with shared.lock:
                     shared.pose = None
+
+        def on_frontiers(self, msg):
+            try:
+                payload = validate_frontiers(msg.data, self.pose_after_ns,
+                                             self.get_clock().now().nanoseconds)
+            except (ValueError, TypeError, KeyError, OverflowError):
+                return
+            with shared.lock:
+                shared.frontiers = payload
+                shared.frontiers_received = time.monotonic()
+
+        def on_plan(self, msg):
+            self.plan_pending = msg
+
+        def render_plan(self):
+            msg, self.plan_pending = self.plan_pending, None
+            if msg is None:
+                return
+            stamp = msg.header.stamp.sec*10**9 + msg.header.stamp.nanosec
+            age = (self.get_clock().now().nanoseconds-stamp)*1e-9
+            with shared.lock:
+                shared.plan = None
+            if (not msg.poses or not msg.header.frame_id
+                    or stamp < self.pose_after_ns or not -0.5 <= age <= 15.0):
+                return
+            try:
+                transform = None
+                if msg.header.frame_id != 'map':
+                    transform = self.tf.lookup_transform(
+                        'map', msg.header.frame_id, Time.from_msg(msg.header.stamp))
+                points = navigation_points(msg, transform)
+                with shared.lock:
+                    shared.plan = dict(points=points, source_points=len(msg.poses),
+                                       frame='map', topic=args.plan_topic)
+                    shared.plan_received = time.monotonic()
+            except (TransformException, ValueError):
+                pass
 
         def on_scan(self, msg):
             self.scan_pending = msg

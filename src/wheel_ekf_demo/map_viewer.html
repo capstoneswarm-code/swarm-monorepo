@@ -21,16 +21,19 @@ h2{font-size:14px;margin:0 0 10px}p{line-height:1.5;margin:9px 0}.muted,small{co
 <select id="mode" aria-label="Interaction mode"><option value="pan">Pan</option><option value="measure">Measure distance</option><option value="area">Inspect connected area</option></select>
 <select id="kind" aria-label="Area category"><option value="free">Free space</option><option value="mapped">All mapped space</option><option value="unknown">Unmapped space</option><option value="occupied">Occupied space</option><option value="uncertain">Uncertain space</option></select>
 <label><input type="checkbox" id="points">2D points</label><label><input type="checkbox" id="scan" checked>Latest scan</label>
+<label><input type="checkbox" id="nav-waypoints">Navigation waypoints</label><span id="nav-info" class="muted"></span>
+<label><input type="checkbox" id="frontier-candidates">Frontier candidates</label><span id="frontier-info" class="muted"></span>
 <button id="clear">Clear selection</button><button id="export">Export ZIP</button><button id="json">Save snapshot</button>
 <label class="file">Open snapshot<input id="open" type="file" accept=".json,application/json"></label>
 </div>
 <div id="message" role="status">Wheel: zoom · drag: pan · measuring or inspecting freezes a consistent snapshot.</div>
 <main><div id="stage"><canvas id="map" aria-label="Interactive map"></canvas></div><aside>
+<h2>Frontier candidates</h2><p class="muted">Teal: frontier boundary. Green: eligible approach cells. Amber: too close or temporarily excluded. Gray: approaches disconnected in the global costmap. Orange ring/×: chosen navigation target. Dense sets are sampled for display; counts include all candidates.</p>
 <h2>Distance</h2><div id="measurement" class="muted">Choose “Measure distance”, then click two points. Straight-line distance in metres.</div>
 <h2 style="margin-top:20px">Connected area</h2><div id="region" class="muted">Choose a category, then click its region. Four-neighbour connectivity.</div>
 <h2 style="margin-top:20px">Map totals</h2><table id="totals"></table>
 <p class="muted"><span class="key" style="background:white"></span>Free · <span class="key" style="background:black;border:1px solid #aaa"></span>Occupied · <span class="key" style="background:#7f7f7f"></span>Unknown</p>
-<p class="muted">Blue: robot and trail. Orange ×: goal. Teal: latest scan in an inspection snapshot.</p>
+<p class="muted">Blue: robot and trail. Purple line/dots: planned route and sampled path poses (not stops). Orange ×: goal. Teal: latest scan in an inspection snapshot.</p>
 <p class="muted">Mapped includes obstacles and uncertain cells. Unknown area is counted only inside the current map rectangle; outside extent is unknown.</p>
 <p class="muted">Connected regions are not automatically rooms. Free space is not a robot-clearance calculation. Measurements inherit map resolution and SLAM error.</p>
 <small id="metadata"></small>
@@ -100,10 +103,46 @@ function regionAt(col,row,kind){const w=meta.width,h=meta.height,start=row*w+col
 function highlight(region){const c=document.createElement('canvas');c.width=meta.width;c.height=meta.height;const g=c.getContext('2d'),d=g.createImageData(c.width,c.height);
  for(let i=0;i<region.mask.length;i++)if(region.mask[i]){const x=i%meta.width,y=meta.height-1-Math.floor(i/meta.width),j=4*(y*meta.width+x);d.data[j]=255;d.data[j+1]=190;d.data[j+2]=50;d.data[j+3]=120;}
  g.putImageData(d,0,0);return c;}
+function drawFrontiers(){
+ const info=$('frontier-info');
+ if(!$('frontier-candidates').checked){info.textContent='';return;}
+ const data=state.frontiers;
+ if(!data?.groups){info.textContent='Waiting for frontier candidates';return;}
+ const groups=data.groups;
+ info.textContent=`${groups.eligible.count} eligible · ${groups.filtered.count} filtered · ${groups.unreachable.count} unreachable`;
+ ctx.save();
+ for(const [name,color] of [['boundary','#00b8c9'],['unreachable','#697482'],['filtered','#d88913'],['eligible','#13994e']]){
+  ctx.fillStyle=color;const radius=(name==='boundary'?1.1:2)/view.scale;
+  for(const p of groups[name].points){const a=worldToPixel(...p);ctx.fillRect(a[0]-radius,a[1]-radius,2*radius,2*radius);}
+ }
+ if(state.goal&&state.status==='Navigating'){
+  const a=worldToPixel(state.goal.x,state.goal.y);
+  ctx.beginPath();ctx.arc(...a,12/view.scale,0,2*Math.PI);
+  ctx.strokeStyle='#ff9800';ctx.lineWidth=3/view.scale;ctx.stroke();
+ }
+ ctx.restore();
+}
+function drawNavigation(){
+ const plan=state.navigation,info=$('nav-info');
+ if(!$('nav-waypoints').checked){info.textContent='';return;}
+ if(!plan?.points?.length){info.textContent='Waiting for an active /plan';return;}
+ info.textContent=`${plan.points.length} displayed / ${plan.source_points} path poses`;
+ const points=plan.points;
+ ctx.save();ctx.strokeStyle='#b04bde';ctx.fillStyle='#b04bde';ctx.lineWidth=2/view.scale;
+ ctx.beginPath();points.forEach((p,i)=>{const a=worldToPixel(...p);i?ctx.lineTo(...a):ctx.moveTo(...a);});ctx.stroke();
+ // Keep dots legible: at least 0.25 m and 10 screen pixels apart.
+ let previous=null;
+ points.forEach((p,i)=>{const a=worldToPixel(...p);
+ if(previous&&i!==points.length-1&&Math.hypot(a[0]-previous[0],a[1]-previous[1])<Math.max(.25/meta.resolution,10/view.scale))return;
+ ctx.beginPath();ctx.arc(...a,2.8/view.scale,0,Math.PI*2);ctx.fill();previous=a;});
+ ctx.restore();
+}
 function draw(){const d=window.devicePixelRatio||1,r=canvas.getBoundingClientRect();ctx.setTransform(d,0,0,d,0,0);ctx.clearRect(0,0,r.width,r.height);
  if(!image||!meta)return;ctx.translate(view.x,view.y);ctx.scale(view.scale,view.scale);ctx.imageSmoothingEnabled=false;
  ctx.drawImage($('points').checked&&pointImage?pointImage:image,0,0);if(selection?.image)ctx.drawImage(selection.image,0,0);
  const line=1.5/view.scale;
+ drawFrontiers();
+ drawNavigation();
  if(trail.length>1){ctx.beginPath();trail.forEach((p,i)=>{const a=worldToPixel(...p);i?ctx.lineTo(...a):ctx.moveTo(...a);});ctx.strokeStyle='#1996ef';ctx.lineWidth=line;ctx.stroke();}
  if(paused&&$('scan').checked&&snapshot?.scan){ctx.fillStyle='#00e0be';const radius=1.4/view.scale;
  for(const p of snapshot.scan.points){const a=worldToPixel(...p);ctx.fillRect(a[0]-radius/2,a[1]-radius/2,radius,radius);}}
@@ -143,6 +182,8 @@ canvas.addEventListener('pointerup',async event=>{const moved=drag?.moved;drag=n
 canvas.addEventListener('pointercancel',()=>{drag=null;});
 canvas.addEventListener('wheel',event=>{if(!meta)return;event.preventDefault();const a=screenPoint(event),factor=Math.exp(-event.deltaY*.001),scale=Math.max(.02,Math.min(120,view.scale*factor));
  view.x=a[0]-(a[0]-view.x)*scale/view.scale;view.y=a[1]-(a[1]-view.y)*scale/view.scale;view.scale=scale;draw();},{passive:false});
+$('frontier-candidates').onchange=draw;
+$('nav-waypoints').onchange=draw;
 $('fit').onclick=fit;$('clear').onclick=resetSelection;$('points').onchange=draw;$('scan').onchange=draw;
 $('kind').onchange=()=>{selection=null;$('region').textContent='Click a region of this category.';draw();};
 $('mode').onchange=async()=>{if($('mode').value!=='pan')try{await freeze();}catch(e){tell(e.message);}};
