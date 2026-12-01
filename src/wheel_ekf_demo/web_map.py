@@ -14,6 +14,7 @@ import os
 import socket
 from urllib.parse import parse_qs, urlsplit
 
+from clearance_overlay import footprint_radius
 from map_analysis import snapshot_payload, export_zip, validate_map, MAX_CELLS, scan_points
 import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -49,6 +50,7 @@ class Shared:
         self.radius, self.version = radius, 0
         self.pose = self.goal = self.map_json = None
         self.status = ''
+        self.clearance = {}
         self.frontiers = None
         self.frontiers_received = -math.inf
         self.plan = None
@@ -64,7 +66,9 @@ class Shared:
             pose=self.pose, goal=self.goal, status=self.status,
             run_id=self.run_id, viewer_id=self.viewer_id,
             navigation=(self.plan if time.monotonic()-self.plan_received < 15.0 else None),
-            frontiers=(self.frontiers if time.monotonic()-self.frontiers_received < 6.0 else None)), allow_nan=False).encode()
+            frontiers=(self.frontiers if time.monotonic()-self.frontiers_received < 6.0 else None),
+            clearance={k:{'radius':v['radius']} for k,v in self.clearance.items()
+                       if time.monotonic()-v['received'] < 5.0}), allow_nan=False).encode()
 
     def state(self):
         with self.lock:
@@ -213,7 +217,7 @@ def main():
     if not 1024 <= args.port <= 65535 or not math.isfinite(args.radius) or args.radius <= 0:
         parser.error('Use a valid port and positive radius')
     import rclpy
-    from geometry_msgs.msg import PoseStamped
+    from geometry_msgs.msg import PoseStamped, PolygonStamped
     from nav_msgs.msg import OccupancyGrid, Path as NavPath
     from std_msgs.msg import String
     from sensor_msgs.msg import LaserScan
@@ -253,6 +257,11 @@ def main():
             self.plan_timer = self.create_timer(0.5, self.render_plan)
             self.frontier_sub = self.create_subscription(
                 String, '/exploration/frontiers', self.on_frontiers, display_qos)
+            self.clearance_subs = [self.create_subscription(
+                PolygonStamped, f'/{name}_costmap/published_footprint',
+                lambda msg, name=name: self.on_clearance(msg, name),
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+                for name in ('local', 'global')]
 
         def on_map(self, msg):
             if (msg.header.frame_id == 'map' and msg.info.width and msg.info.height
@@ -274,6 +283,7 @@ def main():
                 shared.run_id = msg.data
                 shared.pose = shared.goal = shared.plan = shared.frontiers = None
                 shared.frontiers_received = -math.inf
+                shared.clearance.clear()
                 shared.plan_received = -math.inf
                 shared.status = 'New run: waiting for fresh pose'
                 shared.grid = shared.meta = shared.map_json = shared.scan = None
@@ -311,6 +321,27 @@ def main():
             except (TransformException, ValueError):
                 with shared.lock:
                     shared.pose = None
+
+        def on_clearance(self, msg, name):
+            stamp = msg.header.stamp.sec*10**9 + msg.header.stamp.nanosec
+            now = self.get_clock().now().nanoseconds
+            if (stamp < self.pose_after_ns or not -.5e9 <= now-stamp <= 5e9
+                    or not msg.header.frame_id):
+                return
+            try:
+                translation, quaternion = (0,0,0), (0,0,0,1)
+                if msg.header.frame_id != 'base_link':
+                    tf = self.tf.lookup_transform(
+                        'base_link', msg.header.frame_id, Time.from_msg(msg.header.stamp))
+                    t, q = tf.transform.translation, tf.transform.rotation
+                    translation, quaternion = (t.x,t.y,t.z), (q.x,q.y,q.z,q.w)
+                radius = footprint_radius(
+                    [(p.x,p.y,p.z) for p in msg.polygon.points], translation, quaternion)
+                with shared.lock:
+                    shared.clearance[name] = dict(radius=radius, received=time.monotonic())
+            except (ValueError, TransformException):
+                with shared.lock:
+                    shared.clearance.pop(name, None)
 
         def on_frontiers(self, msg):
             try:

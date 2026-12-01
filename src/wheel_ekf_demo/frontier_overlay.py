@@ -13,9 +13,12 @@ def display_groups(approaches, connected, boundary, geometry, x, y,
         return ox+c*u-s*v, oy+s*u+c*v
     rows, cols = np.nonzero(connected)
     xs, ys = coordinates(rows, cols)
-    allowed = np.hypot(xs-x, ys-y) >= .50
+    near = np.hypot(xs-x, ys-y) < .50
+    blocked = np.zeros(len(xs), dtype=bool)
+    allowed = ~near
     for ex, ey in excluded:
-        allowed &= (xs-ex)**2+(ys-ey)**2 >= exclusion_radius**2
+        blocked |= (xs-ex)**2+(ys-ey)**2 < exclusion_radius**2
+    allowed &= ~blocked
     eligible = np.zeros_like(approaches)
     eligible[rows[allowed], cols[allowed]] = True
     masks = dict(boundary=boundary, eligible=eligible,
@@ -30,4 +33,6 @@ def display_groups(approaches, connected, boundary, geometry, x, y,
             rows, cols = rows[indices], cols[indices]
         xs, ys = coordinates(rows, cols)
         result[name] = dict(count=count, points=np.round(np.column_stack((xs,ys)),4).tolist())
+    result["filtered"]["too_close_count"] = int(near.sum())
+    result["filtered"]["excluded_count"] = int(blocked.sum())
     return result

@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Swarm map inspector</title>
+<style>
+:root{color-scheme:dark;font:14px system-ui}*{box-sizing:border-box}body{margin:0;background:#111820;color:#e5edf5}
+header{padding:14px 20px;border-bottom:1px solid #35404e;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+h1{font-size:19px;margin:0}#badge{padding:4px 9px;border-radius:16px;background:#164e3b;color:#9df0be;font-size:12px}
+button,select,label.file{background:#233140;color:#edf5ff;border:1px solid #506174;border-radius:6px;padding:7px 10px;font:inherit;cursor:pointer}
+button:hover,label.file:hover{background:#34495e}button.active{border-color:#71c4ff;background:#1e4a6a}button:disabled{opacity:.45;cursor:default}
+#toolbar{display:flex;gap:7px;flex-wrap:wrap;padding:10px 20px;align-items:center}label{display:inline-flex;align-items:center;gap:5px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:12px;padding:0 20px 16px}#stage{position:relative;background:#080f16;border:1px solid #35404e;border-radius:8px;overflow:hidden;min-height:420px;height:calc(100vh - 210px)}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}aside{background:#19232e;border:1px solid #35404e;border-radius:8px;padding:15px;overflow:auto;max-height:calc(100vh - 210px)}
+h2{font-size:14px;margin:0 0 10px}p{line-height:1.5;margin:9px 0}.muted,small{color:#a8b9ca}#message{padding:0 20px 10px;min-height:30px;color:#b9d9ef}
+#totals{width:100%;border-collapse:collapse}td{padding:5px 0;border-bottom:1px solid #31404f}td:last-child{text-align:right;font-variant-numeric:tabular-nums}#measurement,#region{font-variant-numeric:tabular-nums;line-height:1.7;white-space:pre-line}
+.key{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px}input[type=file]{display:none}.big{font-size:22px;color:#93d6ff}
+@media(max-width:800px){main{grid-template-columns:1fr;padding:0 10px 12px}#stage{height:55vh;min-height:300px}aside{max-height:none}header,#toolbar{padding:10px}#message{padding:0 10px 8px}}
+</style></head><body>
+<header><h1>Swarm map inspector</h1><span id="badge">Connecting</span><span id="pose" class="muted">Waiting for map</span></header>
+<div id="toolbar">
+<button id="live">Pause / inspect</button><button id="fit">Fit map</button>
+<select id="mode" aria-label="Interaction mode"><option value="pan">Pan</option><option value="measure">Measure distance</option><option value="area">Inspect connected area</option></select>
+<select id="kind" aria-label="Area category"><option value="free">Free space</option><option value="mapped">All mapped space</option><option value="unknown">Unmapped space</option><option value="occupied">Occupied space</option><option value="uncertain">Uncertain space</option></select>
+<label><input type="checkbox" id="points">2D points</label><label><input type="checkbox" id="scan" checked>Latest scan</label>
+<label><input type="checkbox" id="nav-waypoints">Navigation waypoints</label><span id="nav-info" class="muted"></span>
+<label><input type="checkbox" id="frontier-candidates">Frontier candidates</label><span id="frontier-info" class="muted"></span>
+<button id="clear">Clear selection</button><button id="export">Export ZIP</button><button id="json">Save snapshot</button>
+<label class="file">Open snapshot<input id="open" type="file" accept=".json,application/json"></label>
+</div>
+<div id="message" role="status">Wheel: zoom · drag: pan · measuring or inspecting freezes a consistent snapshot.</div>
+<main><div id="stage"><canvas id="map" aria-label="Interactive map"></canvas></div><aside>
+<h2>Frontier candidates</h2><p class="muted">Teal: frontier boundary. Green: eligible approach cells. Amber: too close or temporarily excluded. Gray: approaches disconnected in the global costmap. Orange ring/×: chosen navigation target. Dense sets are sampled for display; counts include all candidates.</p>
+<h2>Distance</h2><div id="measurement" class="muted">Choose “Measure distance”, then click two points. Straight-line distance in metres.</div>
+<h2 style="margin-top:20px">Connected area</h2><div id="region" class="muted">Choose a category, then click its region. Four-neighbour connectivity.</div>
+<h2 style="margin-top:20px">Map totals</h2><table id="totals"></table>
+<p class="muted"><span class="key" style="background:white"></span>Free · <span class="key" style="background:black;border:1px solid #aaa"></span>Occupied · <span class="key" style="background:#7f7f7f"></span>Unknown</p>
+<p class="muted">Blue: robot and trail. Purple line/dots: planned route and sampled path poses (not stops). Orange ×: goal. Teal: latest scan in an inspection snapshot.</p>
+<p class="muted">Mapped includes obstacles and uncertain cells. Unknown area is counted only inside the current map rectangle; outside extent is unknown.</p>
+<p class="muted">Connected regions are not automatically rooms. Free space is not a robot-clearance calculation. Measurements inherit map resolution and SLAM error.</p>
+<small id="metadata"></small>
+</aside></main>
+<script>
+const EMBEDDED = null;
+const $=id=>document.getElementById(id),canvas=$('map'),ctx=canvas.getContext('2d');
+let image=null,meta=null,grid=null,snapshot=null,state={},trail=[],runId=null,viewerId=null;
+let paused=false,offline=!!EMBEDDED,busy=false,generation=0,view={x:0,y:0,scale:1},fitted=false;
+let endpoints=[],selection=null,pointImage=null,lastMapPoll=0,drag=null,snapshotBusy=null;
+const MAX_CELLS=4000000;
+function tell(message){$('message').textContent=message;}
+function worldToPixel(x,y,m=meta){const dx=x-m.ox,dy=y-m.oy,c=Math.cos(m.yaw),s=Math.sin(m.yaw);
+ return [(c*dx+s*dy)/m.resolution,m.height-(-s*dx+c*dy)/m.resolution];}
+function pixelToWorld(x,y,m=meta){const u=x*m.resolution,v=(m.height-y)*m.resolution,c=Math.cos(m.yaw),s=Math.sin(m.yaw);
+ return [m.ox+c*u-s*v,m.oy+s*u+c*v];}
+function screenPoint(event){const r=canvas.getBoundingClientRect();return [event.clientX-r.left,event.clientY-r.top];}
+function mapPoint(event){const [x,y]=screenPoint(event);return [(x-view.x)/view.scale,(y-view.y)/view.scale];}
+function size(){const r=canvas.getBoundingClientRect(),d=window.devicePixelRatio||1;
+ canvas.width=Math.max(1,Math.round(r.width*d));canvas.height=Math.max(1,Math.round(r.height*d));draw();}
+function fit(){if(!meta)return;const r=canvas.getBoundingClientRect();view.scale=Math.max(.001,Math.min((r.width-28)/meta.width,(r.height-28)/meta.height));
+ view.x=(r.width-meta.width*view.scale)/2;view.y=(r.height-meta.height*view.scale)/2;fitted=true;draw();}
+function resetSelection(){endpoints=[];selection=null;$('measurement').textContent='Click two points to measure.';$('region').textContent='Choose a category and click a region.';draw();}
+function clearRun(){meta=null;image=null;trail=[];snapshot=null;grid=null;selection=null;endpoints=[];pointImage=null;fitted=false;}
+function matches(v,kind){if(kind==='mapped')return v!==255;if(kind==='unknown')return v===255;
+ if(kind==='free')return v<=25;if(kind==='occupied')return v!==255&&v>=65;return v>25&&v<65;}
+function validate(payload){if(payload.schema!=='swarm-map-snapshot-v1')throw Error('Unsupported snapshot format');
+ const m=payload.map,n=m.width*m.height;if(!Number.isInteger(m.width)||!Number.isInteger(m.height)||m.width<1||m.height<1||n>MAX_CELLS)throw Error('Invalid map size');
+ if(!['resolution','ox','oy','yaw'].every(k=>Number.isFinite(m[k]))||m.resolution<=0)throw Error('Invalid map geometry');
+ if(typeof m.grid_b64!=='string'||m.grid_b64.length>Math.ceil(MAX_CELLS/3)*4)throw Error('Invalid grid');
+ const data=Uint8Array.from(atob(m.grid_b64),c=>c.charCodeAt(0));
+ if(data.length!==n||data.some(v=>v!==255&&v>100))throw Error('Invalid occupancy values');return data;}
+async function decodeImage(m){const img=new Image();img.src='data:image/png;base64,'+m.png;await img.decode();return img;}
+function buildPoints(){if(!image||!meta)return;const c=document.createElement('canvas');c.width=meta.width;c.height=meta.height;
+ const g=c.getContext('2d');g.drawImage(image,0,0);const pixels=g.getImageData(0,0,c.width,c.height);
+ for(let i=0;i<pixels.data.length;i+=4){const occupied=pixels.data[i]<=90;pixels.data[i]=occupied?105:14;pixels.data[i+1]=occupied?209:25;pixels.data[i+2]=occupied?255:35;}
+ g.putImageData(pixels,0,0);pointImage=c;}
+function updateTotals(){if(!meta)return;let counts={mapped:0,free:0,occupied:0,uncertain:0,unknown:0};
+ if(grid){for(const v of grid){if(v===255)counts.unknown++;else {counts.mapped++;counts[v<=25?'free':v>=65?'occupied':'uncertain']++;}}}
+ else if(snapshot?.totals){for(const k in counts)counts[k]=snapshot.totals[k].cells;}
+ else {$('totals').textContent='Pause / inspect to calculate areas.';return;}
+ $('totals').replaceChildren();for(const k of ['free','occupied','uncertain','mapped','unknown']){const row=document.createElement('tr');
+ const a=document.createElement('td'),b=document.createElement('td');a.textContent=k==='unknown'?'Unmapped (in bounds)':k==='mapped'?'All mapped':k[0].toUpperCase()+k.slice(1);
+ b.textContent=(counts[k]*meta.resolution**2).toFixed(2)+' m²';row.append(a,b);$('totals').append(row);}}
+function metadata(){if(!meta)return;$('metadata').textContent=`${meta.width} × ${meta.height} cells · ${meta.resolution.toFixed(3)} m/cell · frame: map · version ${meta.version}`;}
+async function loadSnapshot(payload,makeOffline=false){const data=validate(payload),img=await decodeImage(payload.map);
+ generation++;paused=true;offline=makeOffline||offline;snapshot=payload;grid=data;meta=payload.map;image=img;state=payload.state||{};
+ trail=Array.isArray(payload.trail)?payload.trail:[];
+ if(state.pose){const p=state.pose;$('pose').textContent=`x ${p.x.toFixed(2)} m · y ${p.y.toFixed(2)} m · ${(p.yaw*180/Math.PI).toFixed(1)}°`;}else $('pose').textContent='No robot pose in this snapshot';pointImage=null;resetSelection();buildPoints();updateTotals();metadata();fit();setBadge();
+ tell('Snapshot frozen. Measure points, inspect areas, pan or zoom. Unknown exterior has no measurable extent.');}
+function setBadge(){$('badge').textContent=offline?'Offline snapshot':paused?'Inspection snapshot':'Live';
+ $('live').textContent=offline?'Offline snapshot':paused?'Resume live':'Pause / inspect';$('live').disabled=offline;
+ $('export').disabled=offline;$('export').title=offline?'Opened exports already contain CSV files; save an edited snapshot with Save snapshot.':'';}
+async function freeze(){if(paused&&grid)return;if(offline)return;
+ if(snapshotBusy)return snapshotBusy;
+ generation++;paused=true;setBadge();tell('Freezing map snapshot…');
+ snapshotBusy=(async()=>{try{const response=await fetch('/snapshot',{cache:'no-store'});if(!response.ok)throw Error('No map available yet');
+ const payload=await response.json();payload.trail=trail.slice();await loadSnapshot(payload);
+ }catch(e){paused=false;setBadge();tell(e.message);throw e;}finally{snapshotBusy=null;}})();return snapshotBusy;}
+function regionAt(col,row,kind){const w=meta.width,h=meta.height,start=row*w+col;
+ if(!grid||!matches(grid[start],kind))return null;
+ const seen=new Uint8Array(grid.length),queue=new Int32Array(grid.length);let head=0,tail=1,boundary=false;queue[0]=start;seen[start]=1;
+ while(head<tail){const index=queue[head++],x=index%w,y=Math.floor(index/w);if(x===0||y===0||x===w-1||y===h-1)boundary=true;
+ const visit=n=>{if(!seen[n]&&matches(grid[n],kind)){seen[n]=1;queue[tail++]=n;}};
+ if(x>0)visit(index-1);if(x<w-1)visit(index+1);if(y>0)visit(index-w);if(y<h-1)visit(index+w);}
+ return {cells:tail,area:tail*meta.resolution**2,boundary,mask:seen,kind};}
+function highlight(region){const c=document.createElement('canvas');c.width=meta.width;c.height=meta.height;const g=c.getContext('2d'),d=g.createImageData(c.width,c.height);
+ for(let i=0;i<region.mask.length;i++)if(region.mask[i]){const x=i%meta.width,y=meta.height-1-Math.floor(i/meta.width),j=4*(y*meta.width+x);d.data[j]=255;d.data[j+1]=190;d.data[j+2]=50;d.data[j+3]=120;}
+ g.putImageData(d,0,0);return c;}
+function drawFrontiers(){
+ const info=$('frontier-info');
+ if(!$('frontier-candidates').checked){info.textContent='';return;}
+ const data=state.frontiers;
+ if(!data?.groups){info.textContent='Waiting for frontier candidates';return;}
+ const groups=data.groups;
+ info.textContent=`${groups.eligible.count} eligible · ${groups.filtered.count} filtered · ${groups.unreachable.count} unreachable`;
+ ctx.save();
+ for(const [name,color] of [['boundary','#00b8c9'],['unreachable','#697482'],['filtered','#d88913'],['eligible','#13994e']]){
+  ctx.fillStyle=color;const radius=(name==='boundary'?1.1:2)/view.scale;
+  for(const p of groups[name].points){const a=worldToPixel(...p);ctx.fillRect(a[0]-radius,a[1]-radius,2*radius,2*radius);}
+ }
+ if(state.goal&&state.status==='Navigating'){
+  const a=worldToPixel(state.goal.x,state.goal.y);
+  ctx.beginPath();ctx.arc(...a,12/view.scale,0,2*Math.PI);
+  ctx.strokeStyle='#ff9800';ctx.lineWidth=3/view.scale;ctx.stroke();
+ }
+ ctx.restore();
+}
+function drawNavigation(){
+ const plan=state.navigation,info=$('nav-info');
+ if(!$('nav-waypoints').checked){info.textContent='';return;}
+ if(!plan?.points?.length){info.textContent='Waiting for an active /plan';return;}
+ info.textContent=`${plan.points.length} displayed / ${plan.source_points} path poses`;
+ const points=plan.points;
+ ctx.save();ctx.strokeStyle='#b04bde';ctx.fillStyle='#b04bde';ctx.lineWidth=2/view.scale;
+ ctx.beginPath();points.forEach((p,i)=>{const a=worldToPixel(...p);i?ctx.lineTo(...a):ctx.moveTo(...a);});ctx.stroke();
+ // Keep dots legible: at least 0.25 m and 10 screen pixels apart.
+ let previous=null;
+ points.forEach((p,i)=>{const a=worldToPixel(...p);
+ if(previous&&i!==points.length-1&&Math.hypot(a[0]-previous[0],a[1]-previous[1])<Math.max(.25/meta.resolution,10/view.scale))return;
+ ctx.beginPath();ctx.arc(...a,2.8/view.scale,0,Math.PI*2);ctx.fill();previous=a;});
+ ctx.restore();
+}
+function draw(){const d=window.devicePixelRatio||1,r=canvas.getBoundingClientRect();ctx.setTransform(d,0,0,d,0,0);ctx.clearRect(0,0,r.width,r.height);
+ if(!image||!meta)return;ctx.translate(view.x,view.y);ctx.scale(view.scale,view.scale);ctx.imageSmoothingEnabled=false;
+ ctx.drawImage($('points').checked&&pointImage?pointImage:image,0,0);if(selection?.image)ctx.drawImage(selection.image,0,0);
+ const line=1.5/view.scale;
+ drawFrontiers();
+ drawNavigation();
+ if(trail.length>1){ctx.beginPath();trail.forEach((p,i)=>{const a=worldToPixel(...p);i?ctx.lineTo(...a):ctx.moveTo(...a);});ctx.strokeStyle='#1996ef';ctx.lineWidth=line;ctx.stroke();}
+ if(paused&&$('scan').checked&&snapshot?.scan){ctx.fillStyle='#00e0be';const radius=1.4/view.scale;
+ for(const p of snapshot.scan.points){const a=worldToPixel(...p);ctx.fillRect(a[0]-radius/2,a[1]-radius/2,radius,radius);}}
+ if(state.goal&&state.status==='Navigating'){const a=worldToPixel(state.goal.x,state.goal.y),s=7/view.scale;ctx.beginPath();ctx.moveTo(a[0]-s,a[1]-s);ctx.lineTo(a[0]+s,a[1]+s);ctx.moveTo(a[0]-s,a[1]+s);ctx.lineTo(a[0]+s,a[1]-s);ctx.strokeStyle='#ff9800';ctx.lineWidth=2/view.scale;ctx.stroke();}
+ if(state.pose){const p=state.pose,a=worldToPixel(p.x,p.y),radius=Math.max((state.radius||.14)/meta.resolution,5/view.scale),angle=p.yaw-meta.yaw;
+ ctx.beginPath();ctx.arc(...a,radius,0,Math.PI*2);ctx.fillStyle='#168de2';ctx.fill();ctx.lineWidth=line;ctx.strokeStyle='#073957';ctx.stroke();ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(a[0]+2*radius*Math.cos(angle),a[1]-2*radius*Math.sin(angle));ctx.stroke();}
+ if(endpoints.length){const points=endpoints.map(p=>worldToPixel(...p));ctx.strokeStyle='#e4358d';ctx.fillStyle='#ff62af';ctx.lineWidth=2/view.scale;
+ if(points.length===2){ctx.beginPath();ctx.moveTo(...points[0]);ctx.lineTo(...points[1]);ctx.stroke();}
+ for(const a of points){ctx.beginPath();ctx.arc(...a,4/view.scale,0,Math.PI*2);ctx.fill();}}
+}
+async function update(){if(busy||paused||offline)return;busy=true;const request=generation;
+ try{const response=await fetch('/state',{cache:'no-store'});if(!response.ok)throw Error('State unavailable');const next=await response.json();
+ if(request!==generation||paused)return;
+ if(runId!==next.run_id||viewerId!==next.viewer_id){clearRun();runId=next.run_id;viewerId=next.viewer_id;}
+ state=next;
+ if(state.version&&(!meta||state.version!==meta.version)&&Date.now()-lastMapPoll>=1000){lastMapPoll=Date.now();const response=await fetch('/map',{cache:'no-store'});if(!response.ok)throw Error('Waiting for map');
+ const m=await response.json(),img=await decodeImage(m);if(request!==generation||paused)return;
+ if(meta&&fitted){const oldWidth=meta.width,oldHeight=meta.height;const centre=pixelToWorld((canvas.clientWidth/2-view.x)/view.scale,(canvas.clientHeight/2-view.y)/view.scale);
+ meta=m;const p=worldToPixel(...centre);view.x=canvas.clientWidth/2-p[0]*view.scale;view.y=canvas.clientHeight/2-p[1]*view.scale;
+ }else meta=m;image=img;pointImage=null;buildPoints();metadata();if(!fitted)fit();}
+ if(state.pose){const p=state.pose,last=trail.at(-1);if(!last||Math.hypot(last[0]-p.x,last[1]-p.y)>.08){trail.push([p.x,p.y]);if(trail.length>3000)trail.shift();}
+ $('pose').textContent=`x ${p.x.toFixed(2)} m · y ${p.y.toFixed(2)} m · ${(p.yaw*180/Math.PI).toFixed(1)}°`;}
+ else $('pose').textContent='Waiting for fresh map → base_link';
+ if(state.status)tell(state.status);setBadge();draw();
+ }catch(e){tell('Viewer connection interrupted: '+e.message);}finally{busy=false;}}
+canvas.addEventListener('pointerdown',event=>{drag={start:screenPoint(event),last:screenPoint(event),moved:false};canvas.setPointerCapture(event.pointerId);});
+canvas.addEventListener('pointermove',event=>{if(!drag)return;const a=screenPoint(event);if(Math.hypot(a[0]-drag.start[0],a[1]-drag.start[1])>4)drag.moved=true;
+ if(drag.moved){view.x+=a[0]-drag.last[0];view.y+=a[1]-drag.last[1];draw();}drag.last=a;});
+canvas.addEventListener('pointerup',async event=>{const moved=drag?.moved;drag=null;if(moved||!meta||$('mode').value==='pan')return;
+ try{await freeze();const [u,v]=mapPoint(event),col=Math.floor(u),row=meta.height-1-Math.floor(v);
+ if(col<0||row<0||col>=meta.width||row>=meta.height){tell('Select a point inside the map bounds.');return;}
+ if($('mode').value==='measure'){if(endpoints.length===2)endpoints=[];endpoints.push(pixelToWorld(u,v));
+ if(endpoints.length===2){const [a,b]=endpoints,dx=b[0]-a[0],dy=b[1]-a[1];$('measurement').textContent=`Distance: ${Math.hypot(dx,dy).toFixed(3)} m\nΔx: ${dx.toFixed(3)} m · Δy: ${dy.toFixed(3)} m\nA: (${a[0].toFixed(3)}, ${a[1].toFixed(3)})\nB: (${b[0].toFixed(3)}, ${b[1].toFixed(3)})`;}else $('measurement').textContent='Point A selected. Click point B.';
+ }else{const region=regionAt(col,row,$('kind').value);if(!region){selection=null;$('region').textContent='That cell does not belong to the selected category.';}
+ else{selection={...region,image:highlight(region)};$('region').textContent=`${region.kind}: ${region.area.toFixed(3)} m²\n${region.cells.toLocaleString()} connected cells\n${region.boundary?'Touches map boundary.':'Does not touch map boundary.'}${region.kind==='unknown'&&region.boundary?'\nMay extend beyond the map; total extent is unknown.':''}`;}}
+ draw();}catch(e){tell(e.message);}});
+canvas.addEventListener('pointercancel',()=>{drag=null;});
+canvas.addEventListener('wheel',event=>{if(!meta)return;event.preventDefault();const a=screenPoint(event),factor=Math.exp(-event.deltaY*.001),scale=Math.max(.02,Math.min(120,view.scale*factor));
+ view.x=a[0]-(a[0]-view.x)*scale/view.scale;view.y=a[1]-(a[1]-view.y)*scale/view.scale;view.scale=scale;draw();},{passive:false});
+$('frontier-candidates').onchange=draw;
+$('nav-waypoints').onchange=draw;
+$('fit').onclick=fit;$('clear').onclick=resetSelection;$('points').onchange=draw;$('scan').onchange=draw;
+$('kind').onchange=()=>{selection=null;$('region').textContent='Click a region of this category.';draw();};
+$('mode').onchange=async()=>{if($('mode').value!=='pan')try{await freeze();}catch(e){tell(e.message);}};
+$('live').onclick=async()=>{if(paused){generation++;paused=false;snapshot=null;grid=null;resetSelection();$('mode').value='pan';updateTotals();setBadge();update();}
+ else try{await freeze();}catch(e){tell(e.message);}};
+function download(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}
+$('json').onclick=async()=>{try{await freeze();if(!snapshot)throw Error('No snapshot');const saved={...snapshot,trail:trail.slice(),measurements:endpoints};download(new Blob([JSON.stringify(saved)],{type:'application/json'}),'swarm-map-snapshot.json');}catch(e){tell(e.message);}};
+$('export').onclick=async()=>{try{await freeze();if(!snapshot?.token)throw Error('This snapshot has no live export token. Use Save snapshot.');$('export').disabled=true;tell('Preparing point cloud, connected regions and offline viewer…');
+ const response=await fetch('/export?token='+encodeURIComponent(snapshot.token));if(!response.ok){const error=await response.json();throw Error(error.error||'Export failed');}
+ download(await response.blob(),'swarm-map-export.zip');tell('Export downloaded. Unzip and open viewer.html locally.');
+ }catch(e){tell(e.message);}finally{setBadge();}};
+$('open').onchange=async event=>{try{const file=event.target.files[0];if(!file)return;if(file.size>40*1024*1024)throw Error('Snapshot exceeds 40 MiB limit');await loadSnapshot(JSON.parse(await file.text()),true);}catch(e){tell('Cannot open snapshot: '+e.message);}finally{event.target.value='';}};
+window.addEventListener('resize',size);size();setBadge();if(EMBEDDED)loadSnapshot(EMBEDDED,true).catch(e=>tell(e.message));else{setInterval(update,200);update();}
+// Geometry/region helpers are exposed for deterministic browser tests.
+window.inspector={worldToPixel,pixelToWorld,regionAt,loadSnapshot,fit,getState:()=>({meta,paused,offline,endpoints,selection,view,trail})};
+</script></body></html>
