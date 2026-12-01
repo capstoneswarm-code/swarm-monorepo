@@ -2,6 +2,7 @@
 import ast
 import hashlib
 import importlib
+from concurrent.futures import Future
 import math
 import os
 from pathlib import Path
@@ -48,6 +49,9 @@ def reframe(grid, pose, yaw=0.0):
     return Grid(data.reshape(rows.shape), *template.geometry)
 
 
+HAS_SIFT = importlib.util.find_spec("cv2") is not None
+
+
 class CoreTests(unittest.TestCase):
     def test_frame_roundtrip(self):
         pose = (3.2, -1.4, 1.2)
@@ -91,6 +95,7 @@ class CoreTests(unittest.TestCase):
         b2 = Grid(np.zeros((3, 3), np.int8), 0.1, 0, 0)
         self.assertEqual(merge(a, b2, (1, 0, 0)).data[0, 10], 0)
 
+    @unittest.skipUnless(HAS_SIFT, "OpenCV is not installed")
     def test_registration_arbitrary_start(self):
         target = scene()
         expected = (1.7, -2.1, 0.52)
@@ -104,12 +109,14 @@ class CoreTests(unittest.TestCase):
         self.assertIsNotNone(agreement(target, source, pose))
         self.assertIsNone(agreement(target, source, (10, 10, 0)))
 
+    @unittest.skipUnless(HAS_SIFT, "OpenCV is not installed")
     def test_registration_refuses_unrelated_and_empty_maps(self):
         self.assertIsNone(register(scene(42), scene(17)))
         empty = Grid(np.full((100, 100), -1, np.int8), 0.05, 0, 0)
         self.assertIsNone(register(scene(), empty))
         self.assertIsNone(agreement(scene(), empty, (0, 0, 0)))
 
+    @unittest.skipUnless(HAS_SIFT, "OpenCV is not installed")
     def test_registration_partial_overlap_and_unknown_boundaries(self):
         full = scene()
         expected = (-1.1, 2.3, -0.74)
@@ -128,20 +135,21 @@ class CoreTests(unittest.TestCase):
         self.assertLess(math.hypot(pose[0]-expected[0], pose[1]-expected[1]), 0.15)
         self.assertLess(abs(pose[2]-expected[2]), 0.03)
 
+    @unittest.skipUnless(HAS_SIFT, "OpenCV is not installed")
     def test_plain_corridor_is_not_enough_for_alignment(self):
         a = np.zeros((100, 700), dtype=np.int8)
         a[5:8, :] = a[92:95, :] = 100
         grid = Grid(a, 0.05, 0, 0)
         self.assertIsNone(register(grid, grid))
 
-    def test_three_meter_reservation_and_tie_break(self):
+    def test_reservation_and_tie_break(self):
         mask = np.ones((100, 100), bool)
         filtered = separation_mask(mask, (0.1, -5, -5, 0), [0, 0, 0])
         rows, cols = np.nonzero(filtered)
         p = Grid(np.zeros((1, 1), np.int8), 0.1, -5, -5).points(rows, cols)
-        self.assertTrue((np.linalg.norm(p, axis=1) >= 3.0).all())
-        self.assertTrue(must_yield('swarm2', 'swarm1', [0, 0], [2.99, 0]))
-        self.assertFalse(must_yield('swarm1', 'swarm2', [0, 0], [2.99, 0]))
+        self.assertTrue((np.linalg.norm(p, axis=1) > 2.0).all())
+        self.assertTrue(must_yield('swarm2', 'swarm1', [0, 0], [2.0, 0]))
+        self.assertFalse(must_yield('swarm1', 'swarm2', [0, 0], [2.0, 0]))
         self.assertFalse(must_yield('swarm2', 'swarm1', [0, 0], [3, 0]))
 
 
@@ -199,6 +207,20 @@ global_costmap:
   global_costmap:
     ros__parameters:
       static_layer: {map_topic: /map}
+collision_monitor:
+  ros__parameters:
+    cmd_vel_out_topic: /hardware_demo/nav_cmd_vel
+    enable_stamped_cmd_vel: true
+    source_timeout: 0.5
+    enabled: true
+    scan: {topic: /scan, enabled: true}
+velocity_smoother:
+  ros__parameters:
+    max_velocity: [0.5, 0.0, 2.0]
+controller_server:
+  ros__parameters:
+    FollowPath: {desired_linear_vel: 0.5}
+    HomeFollowPath: {desired_linear_vel: 0.5}
 bt_navigator:
   ros__parameters:
     default_nav_to_pose_bt_xml: ~/Documents/swarm-mono/src/wheel_ekf_demo/manual_nav.xml
@@ -208,6 +230,7 @@ bt_navigator:
             after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in src.iterdir()}
             self.assertEqual(before, after)
             self.assertIn('/swarm/merged_map', (folder/'nav2_params_swarm1.yaml').read_text())
+            self.assertIn('/swarm/checked_cmd_vel', (folder/'nav2_params_swarm1.yaml').read_text())
             self.assertIn(str(folder/'manual_nav.xml'), (folder/'nav2_params_swarm1.yaml').read_text())
             self.assertIn('/swarm/merged_map', (folder/'web_map.py').read_text())
 
@@ -268,6 +291,28 @@ class ReservationLifecycleTests(unittest.TestCase):
         self.assertEqual(len(cancels), 1)
         self.coop.release()
         self.assertIsNone(json.loads(self.messages[-1].data)['goal'])
+
+    def test_requires_peer_ack_before_dispatch(self):
+        self.receive()
+        class Client:
+            sent = 0
+            def send_goal_async(self, request):
+                self.sent += 1
+                future = Future()
+                future.set_result(types.SimpleNamespace(accepted=True))
+                return future
+        client = Client()
+        req = types.SimpleNamespace(pose=types.SimpleNamespace(pose=types.SimpleNamespace(
+            position=types.SimpleNamespace(x=3.0,y=0.0),
+            orientation=types.SimpleNamespace(x=0.0,y=0.0,z=0.0,w=1.0))))
+        future = self.coop.send_goal(client, req, types.SimpleNamespace(returning_home=False))
+        self.coop.tick()
+        self.assertFalse(future.done())
+        self.assertEqual(client.sent, 0)
+        self.coop.peer['seen_intent'] = self.coop.token
+        self.coop.tick()
+        self.assertTrue(future.result().accepted)
+        self.assertEqual(client.sent, 1)
 
     def test_home_goal_does_not_yield_as_frontier(self):
         self.receive()

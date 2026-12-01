@@ -11,6 +11,7 @@ from scipy import ndimage as ndi
 
 MAX_CELLS = 4_000_000
 MAX_BODY = 8_000_000
+SEPARATION = 2.05  # Margin above the requested strict >2 m.
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,8 @@ class Grid:
         if len(raw) != h*w or not stream.eof or stream.unused_data or stream.unconsumed_tail:
             raise ValueError('Invalid compressed grid length')
         grid = cls(np.frombuffer(raw, dtype=np.int8).reshape(h, w), *packet['geometry'])
-        if grid.packet()['revision'] != packet['revision']:
+        if hashlib.sha256(json.dumps(dict(shape=[h, w], geometry=list(grid.geometry)),
+                                     sort_keys=True).encode()+raw).hexdigest() != packet['revision']:
             raise ValueError('Grid checksum mismatch')
         return grid
 
@@ -229,7 +231,7 @@ def merge(target, source, pose):
     return Grid(output, float(res), float(lo[0]), float(lo[1]))
 
 
-def separation_mask(mask, geometry, peer_goal, distance=3.0):
+def separation_mask(mask, geometry, peer_goal, distance=SEPARATION):
     out = mask.copy()
     rows, cols = np.nonzero(out)
     if peer_goal is None or not len(rows):
@@ -241,6 +243,6 @@ def separation_mask(mask, geometry, peer_goal, distance=3.0):
     return out
 
 
-def must_yield(robot, peer, goal, peer_goal, distance=3.0):
+def must_yield(robot, peer, goal, peer_goal, distance=SEPARATION):
     return (robot > peer and goal is not None and peer_goal is not None
             and math.hypot(goal[0]-peer_goal[0], goal[1]-peer_goal[1]) < distance)

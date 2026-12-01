@@ -1,339 +1,457 @@
 #!/usr/bin/env python3
-"""Exchange only raw map snapshots and intent; local ROS domains stay isolated."""
+"""Exchange local SLAM submaps, pose, intent and reciprocal scan constraints."""
 import argparse
 import json
 import math
 import os
-import signal
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.request import ProxyHandler, Request, build_opener
 
 import numpy as np
 import rclpy
 from nav_msgs.msg import OccupancyGrid
-from rclpy.node import Node
 from rclpy.executors import ExternalShutdownException
-from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
+from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
-from tf2_ros import Buffer, TransformListener, TransformException
+from tf2_ros import Buffer, TransformException, TransformListener
 
-from core import Grid, MAX_BODY, agreement, inverse, merge, near_transform, register, transform
+from core import Grid, MAX_BODY, SEPARATION, agreement, inverse, merge, near_transform, register, transform
+from distributed import ScanMatcher, compose, consensus
+
+PROTOCOL = 2
+POSE_TTL = 0.9
+MAP_TTL = 15.0
 
 
-def json_bytes(obj):
-    return json.dumps(obj, allow_nan=False, separators=(',', ':')).encode()
+def json_bytes(obj: object) -> bytes:
+    return json.dumps(obj, allow_nan=False, separators=(",", ":")).encode()
+
+
+def pose_ok(pose: object) -> bool:
+    return (isinstance(pose, (list, tuple)) and len(pose) == 3
+            and all(type(x) in (int, float) and math.isfinite(x) for x in pose))
+
+
+def tf_pose(tf: object) -> tuple:
+    p, q = tf.transform.translation, tf.transform.rotation
+    return p.x, p.y, math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
 
 
 class PeerNode(Node):
-    def __init__(self, robot, peer, url, port, run_id):
-        super().__init__('cooperative_peer')
-        self.robot, self.peer, self.url, self.run_id = robot, peer, url.rstrip('/'), run_id
-        self.owner = robot < peer
+    def __init__(self, robot: str, url: str, port: int, run_id: str, radius: float) -> None:
+        super().__init__("cooperative_peer")
+        self.robot = robot
+        self.peer = "swarm2" if robot == "swarm1" else "swarm1"
+        self.url, self.run_id, self.radius = url.rstrip("/"), run_id, radius
+        self.owner = robot == "swarm1"
         self.lock = threading.RLock()
         self.stop = threading.Event()
-        self.raw = self.packet = self.peer_grid = self.peer_packet = None
-        self.raw_at = self.peer_at = self.intent_at = -math.inf
-        self.peer_state = self.intent = None
-        self.alignment = self.output = self.candidate = None
-        self.candidate_epochs = None
-        self.candidate_count = 0
-        self.checked_key = None
-        self.pose = None
+        self.raw_msg = self.raw = self.packet = self.remote_map = None
+        self.raw_at = self.pose_at = self.peer_at = self.intent_at = -math.inf
+        self.pose = self.intent = self.remote = self.alignment = self.output = None
+        self.scan = self.edge = None
+        self.last_scan = self.edge_at = -math.inf
+        self.previous_seed = self.checked = None
+        self.registered = False
+        self.generation = self.closures = 0
+        self.last_pair = None
+        self.mode = "Waiting for local SLAM"
+        self.guard_status = ""
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.map_pub = self.create_publisher(OccupancyGrid, '/swarm/merged_map', qos)
-        self.peer_pub = self.create_publisher(String, '/swarm/peer', qos)
-        self.status_pub = self.create_publisher(String, '/swarm/status', qos)
-        self.raw_sub = self.create_subscription(OccupancyGrid, '/map', self.on_map,
-            QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
-        self.intent_sub = self.create_subscription(String, '/swarm/reservation', self.on_intent, 10)
+        sensor = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.map_pub = self.create_publisher(OccupancyGrid, "/swarm/merged_map", qos)
+        self.peer_pub = self.create_publisher(String, "/swarm/peer", qos)
+        self.status_pub = self.create_publisher(String, "/swarm/status", qos)
+        self.create_subscription(OccupancyGrid, "/map", self.on_map, sensor)
+        self.create_subscription(LaserScan, "/scan", self.on_scan, sensor)
+        self.create_subscription(String, "/swarm/reservation", self.on_intent, 10)
+        self.create_subscription(String, "/swarm/guard", self.on_guard, qos)
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
-        self.timer = self.create_timer(1.0, self.publish)
-        self.last_status = None
-        node = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                with node.lock:
-                    if self.path == '/state':
-                        now = time.monotonic()
-                        fresh_intent = node.intent if now-node.intent_at < 4.0 else None
-                        obj = dict(protocol=1, robot=node.robot, run_id=node.run_id,
-                            revision=node.packet['revision'] if node.packet else None,
-                            map_age=now-node.raw_at if node.packet else None,
-                            intent=fresh_intent, pose=node.pose,
-                            alignment=node.alignment if node.owner else None)
-                    elif self.path == '/map' and node.packet:
-                        obj = dict(run_id=node.run_id, grid=node.packet)
-                    else:
-                        self.send_error(404)
-                        return
-                body = json_bytes(obj)
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/json')
-                self.send_header('Cache-Control', 'no-store')
-                self.send_header('Content-Length', str(len(body)))
-                self.end_headers()
-                try:
-                    self.wfile.write(body)
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
-
-            def log_message(self, *_):
-                pass
-
-        # No unauthenticated campus-facing listener. Reach via SSH forwarding.
-        self.http = ThreadingHTTPServer(('127.0.0.1', port), Handler)
-        self.http.daemon_threads = True
-        self.threads = [
-            threading.Thread(target=self.http.serve_forever, daemon=True),
-            threading.Thread(target=self.exchange_loop, daemon=True),
-            threading.Thread(target=self.registration_loop, daemon=True),
-        ]
+        self.create_timer(0.10, self.publish_state)
+        self.create_timer(0.75, self.publish_map)
+        self.http = ThreadingHTTPServer(("127.0.0.1", port), self.handler())
+        self.threads = [threading.Thread(target=f, daemon=True) for f in (
+            self.http.serve_forever, self.state_loop, self.map_loop, self.registration_loop)]
         for thread in self.threads:
             thread.start()
 
-    def on_map(self, msg):
-        if msg.header.frame_id != 'map':
-            self.get_logger().error('Expected local raw map frame "map"')
-            return
-        try:
-            q = msg.info.origin.orientation
-            yaw = math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
-            a = np.asarray(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width).copy()
-            grid = Grid(a, msg.info.resolution, msg.info.origin.position.x,
-                        msg.info.origin.position.y, yaw)
-            packet = grid.packet()
-            with self.lock:
-                self.raw, self.packet, self.raw_at = grid, packet, time.monotonic()
-        except (ValueError, TypeError) as error:
-            self.get_logger().error(f'Invalid raw map: {error}')
+    def handler(self) -> type:
+        node = self
+        html = Path(__file__).with_name("viewer.html").read_bytes()
+        js = Path(__file__).with_name("viewer.js").read_bytes()
 
-    def on_intent(self, msg):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.connection.settimeout(3)
+                with node.lock:
+                    if self.path == "/state":
+                        obj = node.state()
+                    elif self.path == "/map" and node.packet:
+                        obj = dict(run_id=node.run_id, grid=node.packet)
+                    elif self.path == "/view":
+                        obj = node.view()
+                    else:
+                        obj = None
+                if obj is not None:
+                    body, mime = json_bytes(obj), "application/json"
+                elif self.path == "/":
+                    body, mime = html, "text/html; charset=utf-8"
+                elif self.path == "/viewer.js":
+                    body, mime = js, "text/javascript; charset=utf-8"
+                else:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except OSError:
+                    pass
+
+            def log_message(self, *_: object) -> None:
+                pass
+
+        return Handler
+
+    def state(self) -> dict:
+        now = time.monotonic()
+        remote_intent = (self.remote or {}).get("intent")
+        return dict(protocol=PROTOCOL, robot=self.robot, run_id=self.run_id,
+                    radius=self.radius, revision=self.packet["revision"] if self.packet else None,
+                    map_age=now-self.raw_at if self.packet else None,
+                    pose=self.pose if now-self.pose_at < 0.35 else None,
+                    intent=self.intent if now-self.intent_at < 1.0 else None,
+                    seen_intent=remote_intent.get("token") if remote_intent and now-self.peer_at < POSE_TTL else None,
+                    alignment=self.alignment if self.owner else None,
+                    accepted=self.output["alignment"]["id"] if self.output else None,
+                    edge=self.edge if self.edge and now-self.edge_at < 3.0 else None,
+                    lineage=self.output["alignment"]["lineage"] if self.output else None,
+                    guard=self.guard_status)
+
+    def on_map(self, msg: OccupancyGrid) -> None:
+        if msg.header.frame_id == "map":
+            with self.lock:
+                self.raw_msg = msg, time.monotonic()
+
+    def on_guard(self, msg: String) -> None:
+        self.guard_status = msg.data
+
+    def on_intent(self, msg: String) -> None:
         try:
             intent = json.loads(msg.data)
-            goal = intent.get('goal')
-            if intent.get('run_id') != self.run_id:
-                return
-            if goal is not None and (len(goal) != 3 or not all(math.isfinite(v) for v in goal)):
-                return
-            with self.lock:
-                self.intent, self.intent_at = intent, time.monotonic()
-        except (ValueError, TypeError):
+            if intent["run_id"] == self.run_id and (intent["goal"] is None or pose_ok(intent["goal"])):
+                with self.lock:
+                    self.intent, self.intent_at = intent, time.monotonic()
+        except (ValueError, TypeError, KeyError):
             pass
 
-    def fetch(self, endpoint):
-        # Ignore proxy environment variables for the loopback SSH tunnel.
-        request = Request(self.url+endpoint, headers={'Accept': 'application/json'})
-        with build_opener(ProxyHandler({})).open(request, timeout=2.0) as response:
+    def on_scan(self, msg: LaserScan) -> None:
+        now = time.monotonic()
+        if now-self.last_scan < 0.8 or not self.registered:
+            return
+        try:
+            stamp = Time.from_msg(msg.header.stamp)
+            age = (self.get_clock().now().nanoseconds-stamp.nanoseconds)*1e-9
+            if not -0.03 <= age < 0.35:
+                return
+            # Put scan endpoints in odom at acquisition time. Apply the latest
+            # map correction only when matching the keyframe.
+            scan_pose = tf_pose(self.tf.lookup_transform("odom", msg.header.frame_id, stamp))
+            map_from_odom = tf_pose(self.tf.lookup_transform("map", "odom", Time()))
+            ranges = np.asarray(msg.ranges, dtype=float)
+            a = msg.angle_min + np.arange(len(ranges))*msg.angle_increment
+            keep = np.isfinite(ranges) & (ranges > max(0.18, msg.range_min))
+            keep &= ranges < min(8.0, msg.range_max-0.05)
+            a, ranges = a[keep], ranges[keep]
+            step = max(1, math.ceil(len(ranges)/400))
+            xy = np.column_stack((ranges*np.cos(a), ranges*np.sin(a)))[::step]
+            points = transform(xy, scan_pose)
+            with self.lock:
+                self.scan = (str(stamp.nanoseconds), points, map_from_odom, now)
+            self.last_scan = now
+        except TransformException:
+            return  # drop that keyframe rather than pairing a scan with the wrong pose
+
+    def fetch(self, endpoint: str, timeout: float) -> dict:
+        request = Request(self.url+endpoint, headers={"Accept": "application/json"})
+        with build_opener(ProxyHandler({})).open(request, timeout=timeout) as response:
             body = response.read(MAX_BODY+1)
         if len(body) > MAX_BODY:
-            raise ValueError('Peer response too large')
+            raise ValueError("Peer response too large")
         return json.loads(body)
 
-    def exchange_loop(self):
-        last_error = None
+    def state_loop(self) -> None:
         while not self.stop.is_set():
             try:
-                state = self.fetch('/state')
-                if state.get('protocol') != 1 or state.get('robot') != self.peer:
-                    raise ValueError('Wrong peer or protocol on SSH tunnel')
-                session = state.get('run_id')
-                if not isinstance(session, str) or not 1 <= len(session) <= 64:
-                    raise ValueError('Invalid peer run identifier')
-                age = state.get('map_age')
-                if age is not None and (not isinstance(age, (float, int))
-                        or not math.isfinite(age) or age < 0):
-                    raise ValueError('Invalid peer map age')
-                if state.get('intent') is not None and not isinstance(state['intent'], dict):
-                    raise ValueError('Invalid peer intent')
+                state = self.fetch("/state", 0.45)
+                if (state["protocol"] != PROTOCOL or state["robot"] != self.peer
+                        or not isinstance(state["run_id"], str)
+                        or not 0.03 <= state["radius"] <= 1.0
+                        or state["pose"] is not None and not pose_ok(state["pose"])):
+                    raise ValueError("Wrong robot or protocol")
                 with self.lock:
-                    old = self.peer_state
-                    need_map = state.get('revision') and (self.peer_packet is None
-                        or old is None or old['run_id'] != session
-                        or self.peer_packet['revision'] != state['revision'])
-                packet = grid = None
-                if need_map:
-                    response = self.fetch('/map')
-                    if response['run_id'] != session:
-                        raise ValueError('Peer restarted during map transfer')
-                    packet = response['grid']
-                    grid = Grid.unpack(packet)
-                    if packet['revision'] != state['revision']:
-                        raise ValueError('Map changed during transfer; retry next cycle')
-                with self.lock:
-                    if old is None or old['run_id'] != session:
-                        self.alignment = self.output = self.candidate = None
-                        self.candidate_count = 0
-                        self.checked_key = None
-                        self.peer_grid = self.peer_packet = None
-                    if grid is not None:
-                        self.peer_grid, self.peer_packet = grid, packet
-                    self.peer_state, self.peer_at = state, time.monotonic()
-                last_error = None
-            except Exception as error:
-                message = f'Peer link unavailable: {error}'
-                if message != last_error:
-                    self.get_logger().warn(message)
-                    last_error = message
-            self.stop.wait(1.0)
+                    if self.remote and self.remote["run_id"] != state["run_id"]:
+                        self.alignment = self.output = self.edge = self.remote_map = None
+                        self.previous_seed = self.checked = self.last_pair = None
+                        self.closures = 0
+                    self.remote, self.peer_at = state, time.monotonic()
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            self.stop.wait(0.16)
 
-    def snapshot(self):
+    def map_loop(self) -> None:
+        while not self.stop.is_set():
+            try:
+                with self.lock:
+                    raw = self.raw_msg
+                    self.raw_msg = None
+                    remote, cached = self.remote, self.remote_map
+                if raw is not None:
+                    msg, at = raw
+                    origin = msg.info.origin
+                    q = origin.orientation
+                    yaw = math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
+                    data = np.asarray(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
+                    grid = Grid(data, msg.info.resolution, origin.position.x, origin.position.y, yaw)
+                    packet = grid.packet()
+                    with self.lock:
+                        self.raw, self.packet, self.raw_at = grid, packet, at
+                if remote and remote["revision"] and (not cached or
+                        (cached[0], cached[1]["revision"]) != (remote["run_id"], remote["revision"])):
+                    response = self.fetch("/map", 1.5)
+                    grid = Grid.unpack(response["grid"])
+                    with self.lock:
+                        # A newer revision in the same run is valid. Fetching
+                        # map data does not delay the independent state channel.
+                        if self.remote and response["run_id"] == self.remote["run_id"]:
+                            self.remote_map = response["run_id"], response["grid"], grid, time.monotonic()
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                self.get_logger().warn(f"Map transfer or conversion: {error}", throttle_duration_sec=5.0)
+            self.stop.wait(0.65)
+
+    def snapshot(self) -> tuple | None:
         with self.lock:
             now = time.monotonic()
-            if (self.raw is None or self.peer_grid is None or self.peer_state is None
-                    or now-self.raw_at > 15.0 or now-self.peer_at > 5.0
-                    or self.peer_state.get('map_age') is None
-                    or self.peer_state['map_age']+now-self.peer_at > 15.0):
+            remote, cached = self.remote, self.remote_map
+            if (self.raw is None or not remote or not cached or cached[0] != remote["run_id"]
+                    or now-self.raw_at > MAP_TTL or now-self.peer_at > POSE_TTL
+                    or remote["map_age"] is None or remote["map_age"] + now-self.peer_at > MAP_TTL
+                    or cached[1]["revision"] != remote["revision"] and now-cached[3] > 5.0):
                 return None
-            epochs = {self.robot: self.run_id, self.peer: self.peer_state['run_id']}
-            key = (self.run_id, self.peer_state['run_id'],
-                   self.packet['revision'], self.peer_packet['revision'])
-            return self.raw, self.peer_grid, epochs, key, self.peer_state
+            epochs = {self.robot: self.run_id, self.peer: remote["run_id"]}
+            return self.raw, cached[2], (self.packet["revision"], cached[1]["revision"]), epochs, remote
 
-    def registration_loop(self):
+    def registration_loop(self) -> None:
         while not self.stop.is_set():
             try:
-                snap = self.snapshot()
-                if snap is not None:
-                    local, peer, epochs, key, state = snap
-                    if self.owner:
-                        if key != self.checked_key:
-                            result = register(local, peer)
-                            with self.lock:
-                                previous = self.alignment
-                            if result is not None:
-                                pose, quality = result
-                                if previous and not near_transform(pose, previous['pose']):
-                                    with self.lock:
-                                        self.alignment = self.output = None
-                                if previous and previous['epochs'] == epochs and near_transform(pose, previous['pose']):
-                                    self.candidate_count = 2
-                                elif (self.candidate and self.candidate_epochs == epochs
-                                        and near_transform(pose, self.candidate)):
-                                    self.candidate_count += 1
-                                else:
-                                    self.candidate_count = 1
-                                self.candidate = pose
-                                self.candidate_epochs = epochs
-                                if self.candidate_count >= 2:
-                                    with self.lock:
-                                        self.alignment = dict(epochs=epochs, pose=pose,
-                                            quality=quality, revisions=key)
-                            elif previous and previous['epochs'] == epochs and agreement(local, peer, previous['pose']):
-                                pass
-                            else:
-                                self.candidate = None
-                                self.candidate_count = 0
-                                with self.lock:
-                                    self.alignment = self.output = None
-                            self.checked_key = key
-                    else:
-                        incoming = state.get('alignment')
-                        valid = incoming and incoming.get('epochs') == epochs
-                        if valid:
-                            pose = incoming.get('pose')
-                            valid = (isinstance(pose, (list, tuple)) and len(pose) == 3
-                                and all(math.isfinite(v) for v in pose)
-                                and agreement(local, peer, inverse(pose)) is not None)
-                        with self.lock:
-                            self.alignment = incoming if valid else None
-                            if not valid:
-                                self.output = None
-                    with self.lock:
-                        aligned = self.alignment
-                    if aligned and aligned['epochs'] == epochs:
-                        pose = aligned['pose'] if self.owner else inverse(aligned['pose'])
-                        # Recheck current grid evidence before any navigation use.
-                        if agreement(local, peer, pose) is not None:
-                            merged = merge(local, peer, pose)
-                            with self.lock:
-                                self.output = (key, epochs, merged, pose, time.monotonic())
-                        else:
-                            with self.lock:
-                                self.output = self.alignment = None
-            except Exception as error:
-                self.get_logger().warn(f'Alignment refused: {error}')
+                self.update_registration()
+            except (ValueError, TypeError, KeyError, OverflowError, np.linalg.LinAlgError) as error:
+                self.get_logger().warn(f"Alignment refused: {error}", throttle_duration_sec=5.0)
                 with self.lock:
-                    self.output = self.alignment = None
-            self.stop.wait(5.0)
+                    self.output = None
+            self.stop.wait(1.5 if self.registered else 3.0)
 
-    def publish(self):
+    def update_registration(self) -> None:
+        snap = self.snapshot()
+        if snap is None:
+            return
+        local, peer, key, epochs, remote = snap
+        with self.lock:
+            active = self.alignment if self.owner else remote.get("alignment")
+            scan, old_output = self.scan, self.output
+        if active and (active["epochs"] != epochs or not pose_ok(active["pose"])):
+            active = None
+        if self.owner and active is None and key != self.checked:
+            self.checked = key
+            result = register(local, peer)
+            if result is not None:
+                pose, quality = result
+                previous = self.previous_seed
+                if previous and previous[0] == epochs and near_transform(previous[1], pose):
+                    self.generation += 1
+                    active = dict(epochs=epochs, pose=pose, id=self.generation,
+                                  lineage=self.generation, closures=0)
+                    self.get_logger().info(f"Overlap accepted: {quality}")
+                self.previous_seed = epochs, pose
+            else:
+                self.previous_seed = None
+        if active is None:
+            if not self.owner:
+                with self.lock:
+                    self.output = self.edge = None
+            return
+        canonical = tuple(active["pose"])
+        local_from_peer = canonical if self.owner else inverse(canonical)
+        output_key = (key, active["id"])
+        if not old_output or old_output["key"] != output_key:
+            if agreement(local, peer, local_from_peer) is None:
+                with self.lock:
+                    self.output = self.edge = None
+                    if self.owner:
+                        self.alignment = self.previous_seed = None
+                return
+            grid = merge(local, peer, local_from_peer)
+            packet = grid.packet()
+            with self.lock:
+                if not self.remote or self.remote["run_id"] != epochs[self.peer]:
+                    return
+                self.output = dict(key=output_key, alignment=active, pose=local_from_peer,
+                                   grid=grid, packet=packet)
+                if self.owner:
+                    self.alignment = active
+
+        # Each Pi computes a constraint from its own live LiDAR against the
+        # other Pi's independently optimized submap. Commit only reciprocal,
+        # same-generation edges agreeing in the swarm1<-swarm2 convention.
+        if not scan or time.monotonic()-scan[3] > 3.0:
+            return
+        scan_id, points_odom, map_from_odom, _ = scan
+        if self.edge and (self.edge["scan"], self.edge["id"]) == (scan_id, active["id"]):
+            return
+        estimate = ScanMatcher(peer).fit(transform(points_odom, map_from_odom),
+                                         inverse(local_from_peer))
+        edge = None
+        if estimate is not None:
+            edge = dict(id=active["id"], scan=scan_id, epochs=epochs,
+                        pose=inverse(estimate) if self.owner else estimate)
+        with self.lock:
+            self.edge, self.edge_at = edge, scan[3]
+        remote_edge = remote.get("edge")
+        if (not self.owner or edge is None or not remote_edge or remote_edge["epochs"] != epochs
+                or remote_edge["id"] != active["id"] or not pose_ok(remote_edge["pose"])):
+            return
+        pair = scan_id, remote_edge["scan"]
+        if self.last_pair and (pair[0] == self.last_pair[0] or pair[1] == self.last_pair[1]):
+            return
+        refined = consensus(canonical, edge["pose"], remote_edge["pose"])
+        if refined is None or agreement(local, peer, refined) is None:
+            return
+        self.last_pair = pair
+        grid = merge(local, peer, refined)
+        packet = grid.packet()
+        self.generation += 1
+        self.closures += 1
+        active = dict(epochs=epochs, pose=refined, id=self.generation,
+                      lineage=active["lineage"], closures=self.closures)
+        with self.lock:
+            if not self.remote or self.remote["run_id"] != epochs[self.peer]:
+                return
+            self.alignment = active
+            self.output = dict(key=(key, active["id"]), alignment=active,
+                               pose=refined, grid=grid, packet=packet)
+
+    def paired(self, now: float) -> bool:
+        state, output = self.remote, self.output
+        if not (state and output and now-self.peer_at < POSE_TTL and now-self.raw_at < MAP_TTL
+                and state["map_age"] is not None and state["map_age"]+now-self.peer_at < MAP_TTL
+                and output["alignment"]["epochs"][self.peer] == state["run_id"]):
+            return False
+        # Permit a one-generation lag during reciprocal refinements. The guard
+        # has extra spacing for the bounded correction in flight.
+        other = state.get("accepted")
+        return (state.get("lineage") == output["alignment"]["lineage"]
+                and type(other) is int and abs(other-output["alignment"]["id"]) <= 1)
+
+    def publish_state(self) -> None:
         now = time.monotonic()
         try:
-            tf = self.tf.lookup_transform('map', 'base_link', Time())
-            stamp = tf.header.stamp.sec*10**9+tf.header.stamp.nanosec
-            if abs(self.get_clock().now().nanoseconds-stamp) > 10**9:
-                raise ValueError('Stale pose')
-            p, q = tf.transform.translation, tf.transform.rotation
-            pose = [p.x, p.y, math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))]
-            if not all(math.isfinite(v) for v in pose):
-                raise ValueError('Non-finite pose')
-        except (TransformException, ValueError):
+            tf = self.tf.lookup_transform("map", "base_link", Time())
+            age = (self.get_clock().now().nanoseconds
+                   - tf.header.stamp.sec*10**9-tf.header.stamp.nanosec)*1e-9
+            pose = tf_pose(tf) if -0.4 <= age < 0.55 else None
+        except TransformException:
             pose = None
-        snap = self.snapshot()
         with self.lock:
-            self.pose = pose
-            output = self.output
-            fresh = self.raw is not None and now-self.raw_at <= 15.0
-            aligned = bool(snap and output and output[1] == snap[2]
-                           and now-output[4] < 12.0)
-            grid = output[2] if aligned else self.raw
-            state = self.peer_state
-            info = dict(robot=self.peer, ready=False, goal=None, kind=None, separation_m=3.0)
-            if state and now-self.peer_at < 5.0:
-                intent = state.get('intent')
-                if intent and intent.get('run_id') == state['run_id']:
-                    info['exploring'] = intent.get('kind') == 'explore' and intent.get('goal') is not None
-            if aligned:
-                intent = state.get('intent')
-                info.update(ready=True, run_id=state['run_id'], alignment=output[3])
-                if intent and intent.get('run_id') == state['run_id']:
-                    goal = intent.get('goal')
-                    if goal is not None and len(goal) == 3 and all(math.isfinite(v) for v in goal):
-                        x, y = transform(np.asarray([goal[:2]]), output[3])[0]
-                        info.update(goal=[float(x), float(y), goal[2]+output[3][2]],
-                                    kind=intent.get('kind'))
-            mode = ('Aligned: merged map and goal coordination enabled' if aligned
-                    else 'Independent: waiting for peer or distinctive overlapping maps')
+            self.pose, self.pose_at = pose if pose_ok(pose) else None, now
+            state, output = self.remote, self.output
+            paired = self.paired(now)
+            self.registered |= self.output is not None
+            fresh = bool(state and now-self.peer_at < POSE_TTL)
+            intent = state.get("intent") if fresh else None
+            info = dict(robot=self.peer, registered=self.registered, ready=paired,
+                        local_pose=self.pose, pose=None, goal=None, kind=None, separation_m=SEPARATION,
+                        exploring=bool(intent and intent.get("kind") == "explore"),
+                        seen_intent=state.get("seen_intent") if fresh else None)
+            if paired:
+                if pose_ok(state["pose"]):
+                    info.update(pose=compose(output["pose"], state["pose"]), radius=state["radius"])
+                if intent and pose_ok(intent["goal"]):
+                    info.update(goal=compose(output["pose"], intent["goal"]), kind=intent["kind"])
+            if paired:
+                count = output["alignment"]["closures"]
+                mode = (f"Shared map · reciprocal SLAM constraints accepted: {count}"
+                        if count else "Maps merged · matching live scans against peer submaps")
+            elif self.registered:
+                mode = "Shared alignment or link unavailable · cooperative motion held"
+            elif fresh:
+                mode = "Solo mapping · searching for distinctive overlap"
+            else:
+                mode = "Solo mapping · waiting for peer"
         self.peer_pub.publish(String(data=json_bytes(info).decode()))
-        self.status_pub.publish(String(data=mode))
-        if mode != self.last_status:
+        if mode != self.mode:
+            self.mode = mode
             self.get_logger().info(mode)
-            self.last_status = mode
-        if fresh and grid is not None:
-            msg = OccupancyGrid()
-            msg.header.frame_id = 'map'
-            msg.header.stamp = self.get_clock().now().to_msg()
-            msg.info.resolution = float(grid.resolution)
-            msg.info.height, msg.info.width = grid.data.shape
-            msg.info.origin.position.x, msg.info.origin.position.y = grid.x, grid.y
-            msg.info.origin.orientation.z = math.sin(grid.yaw/2)
-            msg.info.origin.orientation.w = math.cos(grid.yaw/2)
-            msg.data = grid.data.ravel().tolist()
-            self.map_pub.publish(msg)
+            self.status_pub.publish(String(data=mode))
 
-    def close(self):
+    def publish_map(self) -> None:
+        with self.lock:
+            now = time.monotonic()
+            grid = self.output["grid"] if self.paired(now) else self.raw
+            if grid is None or now-self.raw_at > MAP_TTL:
+                return
+        msg = OccupancyGrid()
+        msg.header.frame_id = "map"
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.info.resolution = float(grid.resolution)
+        msg.info.height, msg.info.width = grid.data.shape
+        msg.info.origin.position.x, msg.info.origin.position.y = grid.x, grid.y
+        msg.info.origin.orientation.z = math.sin(grid.yaw/2)
+        msg.info.origin.orientation.w = math.cos(grid.yaw/2)
+        msg.data = grid.data.ravel().tolist()
+        self.map_pub.publish(msg)
+
+    def view(self) -> dict:
+        now = time.monotonic()
+        remote, cached = self.remote, self.remote_map
+        paired = self.paired(now)
+        local = self.state()
+        online = bool(remote and now-self.peer_at < POSE_TTL)
+        return dict(
+            mode=self.mode, local=local,
+            remote={**remote, "online": online} if remote else dict(robot=self.peer, online=False),
+            grids={self.robot: None if paired else self.packet,
+                   self.peer: cached[1] if cached and not paired else None,
+                   "shared": self.output["packet"] if paired else None},
+            shared=self.output["pose"] if paired else None,
+        )
+
+    def close(self) -> None:
         self.stop.set()
         self.http.shutdown()
         self.http.server_close()
         for thread in self.threads:
-            thread.join(timeout=2.5)
+            thread.join(timeout=2.0)
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--robot', required=True, choices=['swarm1', 'swarm2'])
-    p.add_argument('--peer-url', default='http://127.0.0.1:8769')
-    p.add_argument('--port', type=int, default=8768)
-    args = p.parse_args()
-    peer = 'swarm2' if args.robot == 'swarm1' else 'swarm1'
-    run_id = os.environ['SWARM_RUN_ID']
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--robot", required=True, choices=("swarm1", "swarm2"))
+    parser.add_argument("--peer-url", default="http://127.0.0.1:8769")
+    parser.add_argument("--port", type=int, default=8768)
+    parser.add_argument("--radius", required=True, type=float)
+    args = parser.parse_args()
     rclpy.init(args=[])
-    node = PeerNode(args.robot, peer, args.peer_url, args.port, run_id)
+    node = PeerNode(args.robot, args.peer_url, args.port, os.environ["SWARM_RUN_ID"], args.radius)
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
@@ -344,5 +462,5 @@ def main():
         rclpy.try_shutdown()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swarm cooperative mapping</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui,sans-serif;background:#0c131b;color:#deebf5}
+body{margin:0 auto;max-width:1600px;padding:20px}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:15px;flex-wrap:wrap}
+h1{font-size:1.45rem;margin:0}
+#status{color:#b2c8db;margin:14px 0;min-height:1.5em}
+#maps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+#maps.shared{grid-template-columns:1fr}
+section{overflow:hidden;border:1px solid #344758;border-radius:10px;background:#151f2a}
+h2{font-size:1rem;margin:12px 14px}
+canvas{display:block;width:100%;height:clamp(320px,65vh,780px);background:#080e14;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+#details{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+.robot{border:1px solid #344758;border-radius:8px;padding:9px 13px}
+small{color:#adc0d0}
+button{padding:6px 12px;font:inherit;border:1px solid #496277;border-radius:6px;background:#213344}
+@media(max-width:800px){#maps{grid-template-columns:1fr}canvas{height:48vh}}
+</style>
+<header><h1>Swarm cooperative mapping</h1><button id="fit">Fit maps</button></header>
+<p id="status" role="status">Connecting…</p>
+<main id="maps"></main>
+<div id="details"></div>
+<p><small>Drag to pan · scroll to zoom · colored rings mark robots · × marks each reserved goal.</small></p>
+<script src="/viewer.js" defer></script>
+</html>

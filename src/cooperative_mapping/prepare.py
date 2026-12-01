@@ -43,7 +43,12 @@ class ExplorerPatch(ast.NodeTransformer):
                     call.args[1] = ast.Constant('/swarm/merged_map')
                     self.counts['map'] += 1
         elif node.name == 'step':
-            node.body[0:0] = statements('self.cooperation.before_step(self)')
+            node.body[0:0] = statements('''
+self.cooperation.before_step(self)
+if self.future is None and not self.cooperation.dispatch_allowed():
+    self.note("Waiting for a fresh peer alignment")
+    return
+''')
             self.counts['step'] += 1
         elif node.name == 'finish':
             node.body[0:0] = statements('self.cooperation.release()')
@@ -59,7 +64,8 @@ if self.cooperation.peer_exploring():
 
     def visit_Assign(self, node):
         if (self.in_explorer and isinstance(node.value, ast.Call)
-                and isinstance(node.value.func, ast.Name) and node.value.func.id == 'choose_goal'):
+                and isinstance(node.value.func, ast.Name) and node.value.func.id == 'choose_goal'
+                and any(isinstance(t, ast.Attribute) and t.attr == 'goal' for t in node.targets)):
             first = node.value.args[0]
             if not isinstance(first, ast.Name):
                 raise ValueError('Expected a named candidate mask in choose_goal')
@@ -131,6 +137,22 @@ def prepare(root, robot):
     config_path = source/f'nav2_params_{robot}.yaml'
     config = yaml.safe_load(config_path.read_text())
     config['global_costmap']['global_costmap']['ros__parameters']['static_layer']['map_topic'] = '/swarm/merged_map'
+    monitor = config['collision_monitor']['ros__parameters']
+    if (monitor.get('cmd_vel_out_topic') != '/hardware_demo/nav_cmd_vel'
+            or not monitor.get('enable_stamped_cmd_vel') or not monitor.get('enabled')
+            or not 0 < monitor.get('source_timeout', 0) <= 1.0
+            or not monitor.get('scan', {}).get('enabled')
+            or '/scan' != monitor['scan'].get('topic')):
+        raise ValueError('Expected enabled, stamped LiDAR Collision Monitor in the single-robot profile')
+    monitor['cmd_vel_out_topic'] = '/swarm/checked_cmd_vel'
+    # First two-robot runs use a modest cooperative cruise cap, independent of
+    # the wheel calibration and of the normal single-robot speed.
+    smoothing = config['velocity_smoother']['ros__parameters']
+    smoothing['max_velocity'][0] = min(0.35, smoothing['max_velocity'][0])
+    for name in ('FollowPath', 'HomeFollowPath'):
+        controller = config['controller_server']['ros__parameters'][name]
+        controller['desired_linear_vel'] = min(
+            controller['desired_linear_vel'], smoothing['max_velocity'][0])
     # Normalize ONLY behavior-tree path settings, without touching calibration.
     nav = config['bt_navigator']['ros__parameters']
     for key in ('default_nav_to_pose_bt_xml', 'default_nav_through_poses_bt_xml'):
@@ -141,7 +163,7 @@ def prepare(root, robot):
             nav[key] = str(folder/name)
     folder.mkdir(parents=True, exist_ok=True)
     for path in source.iterdir():
-        if path.is_file() and path.suffix in ('.py', '.yaml', '.xml', '.sh') and 'generated' not in path.name:
+        if path.is_file() and path.suffix in ('.py', '.yaml', '.xml', '.sh', '.html') and 'generated' not in path.name:
             shutil.copy2(path, folder/path.name)
     (folder/'frontier_explorer.py').write_text(patched)
     (folder/config_path.name).write_text(yaml.safe_dump(config, sort_keys=False))

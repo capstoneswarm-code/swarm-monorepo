@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-set -e
-cd "$HOME/Documents/swarm-mono"
-source /opt/ros/kilted/setup.bash
-source install/setup.bash
-robot="$(hostname -s)"
-case "$robot" in
-  swarm1) export ROS_DOMAIN_ID=79 ;;
-  swarm2) export ROS_DOMAIN_ID=78 ;;
-  *) echo "Expected hostname swarm1 or swarm2" >&2; exit 1 ;;
-esac
-exec python3 "src/cooperative_mapping/runtime/$robot/web_map.py" "$@"
+# The cooperative runner serves both maps through its existing loopback endpoint.
+set -euo pipefail
+printf '%s\n' 'The cooperative runner serves the viewer on http://127.0.0.1:8768/.' \
+    'On your laptop, run: ssh -NT -L 127.0.0.1:8767:127.0.0.1:8768 USER@ROBOT' \
+    'Open http://127.0.0.1:8767/ through that tunnel.'

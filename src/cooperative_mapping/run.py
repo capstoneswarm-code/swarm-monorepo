@@ -71,12 +71,14 @@ def main():
             children.append(subprocess.Popen(['bash', str(home/'tunnel.sh'), args.peer_ssh],
                 env=env, start_new_session=True))
         peer_process = subprocess.Popen([sys.executable, '-u', str(home/'peer_node.py'),
-            '--robot', args.robot, '--peer-url', args.peer_url], env=env,
-            start_new_session=True, preexec_fn=lambda: os.nice(10))
+            '--robot', args.robot, '--peer-url', args.peer_url, '--radius', str(args.radius)],
+            env=env, start_new_session=True)
         children.append(peer_process)
         time.sleep(0.5)
         if peer_process.poll() is not None:
             raise RuntimeError('Peer node could not start; hardware was not launched')
+        children.append(subprocess.Popen([sys.executable, '-u', str(home/'guard.py'),
+            '--radius', str(args.radius)], env=env, start_new_session=True))
         children.append(subprocess.Popen(['ros2', 'launch', str(folder/'nav2.launch.py'),
             f'robot_radius:={args.radius}', f'hardware_config:={hardware}',
             'explore:='+('false' if args.no_explore else 'true')], env=env, start_new_session=True))
