@@ -101,7 +101,7 @@ def rigid_fit(source, target):
     return float(t[0]), float(t[1]), math.atan2(r[1, 0], r[0, 0])
 
 
-def agreement(target, source, pose):
+def agreement(target, source, pose, report=None):
     """Check occupied agreement in BOTH directions, plus known-space overlap."""
     def direction(a, b, p):
         rows, cols = np.nonzero(b.data >= 0)
@@ -115,24 +115,28 @@ def agreement(target, source, pose):
         known = a.data[ar, ac] >= 0
         overlap = int(known.sum())
         occ = known & (b.data[rows[j], cols[j]] >= 65)
-        if overlap < 800 or occ.sum() < 60:
-            return None
-        distance = ndi.distance_transform_edt(a.data < 65)*a.resolution
-        support = float((distance[ar[occ], ac[occ]] <= 0.18).mean())
-        return support, overlap/max(1, len(rows)), overlap
+        walls = int(occ.sum())
+        support = 0.0
+        if walls:
+            distance = ndi.distance_transform_edt(a.data < 65)*a.resolution
+            support = float((distance[ar[occ], ac[occ]] <= 0.18).mean())
+        return support, overlap/max(1, len(rows)), overlap, walls
     forward = direction(target, source, pose)
     backward = direction(source, target, inverse(pose))
-    if forward is None or backward is None:
-        return None
     support = min(forward[0], backward[0])
     overlap = min(forward[1], backward[1])
-    if support < 0.72 or overlap < 0.12:
+    cells = min(forward[2], backward[2])
+    walls = min(forward[3], backward[3])
+    if report is not None:
+        report.update(wall_agreement=support, overlap_fraction=overlap,
+                      overlap_cells=cells, wall_cells=walls)
+    if cells < 800 or walls < 60 or support < 0.72 or overlap < 0.12:
         return None
     return dict(wall_agreement=support, overlap_fraction=overlap,
                 overlap_cells=min(forward[2], backward[2]))
 
 
-def register(target, source):
+def register(target, source, report=None):
     """OpenCV SIFT + mutual matches + RANSAC + rigid SE(2) + grid validation.
 
     Returns T_target_from_source, or refuses an ambiguous/weak alignment.
@@ -140,6 +144,8 @@ def register(target, source):
     """
     import cv2
     cv2.setNumThreads(1)
+    if report is None:
+        report = {}
 
     def features(grid):
         h, w = grid.data.shape
@@ -162,6 +168,7 @@ def register(target, source):
 
     af, bf = features(target), features(source)
     if af is None or bf is None:
+        report["reason"] = "Too few features inside observed space"
         return None
     ap, ad = af
     bp, bd = bf
@@ -171,29 +178,39 @@ def register(target, source):
                 if len(p) == 2 and p[0].distance < 0.70*p[1].distance}
     ba, ab = pairs(bd, ad), pairs(ad, bd)
     matches = [(b, a) for b, a in ba.items() if ab.get(a) == b]
+    report["matches"] = len(matches)
     if len(matches) < 20:
+        report["reason"] = "Fewer than 20 mutual feature matches"
         return None
     b, a = np.asarray(matches).T
     matrix, mask = cv2.estimateAffinePartial2D(
         bp[b], ap[a], method=cv2.RANSAC, ransacReprojThreshold=0.15,
         maxIters=4000, confidence=0.999, refineIters=10)
     if matrix is None or mask is None:
+        report["reason"] = "No consistent rigid alignment"
         return None
     scale = math.hypot(matrix[0, 0], matrix[1, 0])
     good = mask.ravel().astype(bool)
+    report.update(inliers=int(good.sum()), inlier_fraction=float(good.mean()), scale=scale)
     if not 0.97 <= scale <= 1.03 or good.sum() < 18 or good.mean() < 0.45:
+        report["reason"] = "Insufficient rigid-fit support or inconsistent scale"
         return None
     src, dst = bp[b[good]], ap[a[good]]
     spread = np.linalg.eigvalsh(np.cov(src.T))
     if spread[0] < 0.04 or np.linalg.norm(np.ptp(src, axis=0)) < 2.0:
+        report["reason"] = "Matched features are too clustered or too nearly collinear"
         return None
     pose = rigid_fit(src, dst)
     residual = np.linalg.norm(transform(src, pose)-dst, axis=1)
+    report["median_error_m"] = float(np.median(residual))
     if np.median(residual) > 0.08 or np.quantile(residual, 0.90) > 0.18:
+        report["reason"] = "Matched features disagree in position"
         return None
-    quality = agreement(target, source, pose)
+    quality = agreement(target, source, pose, report)
     if quality is None:
+        report["reason"] = "Known-space overlap or wall agreement below threshold"
         return None
+    report["reason"] = "Candidate passed geometric checks"
     quality.update(inliers=int(good.sum()), matches=len(matches), median_error_m=float(np.median(residual)))
     return pose, quality
 

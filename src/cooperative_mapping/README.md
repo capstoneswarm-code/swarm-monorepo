@@ -27,7 +27,9 @@ swarm2 **78**).
   the commanded motion against the peer's position, and holds motion when
   shared alignment or pose data goes stale. The cooperative cruise cap is
   **0.35 m/s** or the existing lower cap. The original hardware watchdog,
-  Collision Monitor, and recovery behavior remain in the chain.
+  Collision Monitor remains in the chain. In cooperative exploration and
+  return-home trees, a planner failure can clear and wait, but backup is
+  reserved for recoverable controller errors without a concurrent planner error.
 
 Before alignment there is no common frame for comparing goals or poses.
 Collision avoidance in that phase uses each robot's own sensors. Space the
@@ -39,12 +41,12 @@ supervise the first run and confirm the displayed alignment before relying on it
 ## Install
 
 1. Stop the old cooperative or standalone launches on both Pis.
-2. Copy `cooperative_mapping_v2.zip` into `~/Downloads` on **both** Pis.
+2. Copy `cooperative_mapping_v3.zip` into `~/Downloads` on **both** Pis.
 3. On each Pi:
 
 ```bash
 cd ~/Documents/swarm-mono
-python3 -m zipfile -e ~/Downloads/cooperative_mapping_v2.zip src/
+python3 -m zipfile -e ~/Downloads/cooperative_mapping_v3.zip src/
 sudo apt install python3-opencv python3-scipy python3-numpy python3-yaml openssh-client
 python3 -m unittest discover -s src/cooperative_mapping -v
 ```
@@ -104,6 +106,30 @@ with both robots' trails and goals. Goal markers are reservations. The
 viewer also shows peer holds and the count of accepted reciprocal constraints.
 If alignment is lost, it shows two local maps again and marks a missing peer
 offline. Stale peer positions are not drawn as live robots.
+
+Each map has an **Inspect** link. It opens the same distance and connected-area
+tools as the solo viewer, with snapshot import/export and a portable ZIP of the
+2D points, scan and region data. The main page overlays both robots' navigation
+paths, frontier candidates, actual local/global footprint radii and latest scans.
+Motion diagnostics show linear and angular velocity before and after each
+command stage, and what the encoders and EKF measured. These are latest
+samples, so record a ROS bag if the order within a stop or turn matters.
+
+## How much overlap?
+
+Automatic registration needs at least **12% of the sampled known cells in
+each map** to overlap, at least **800 sampled known cells** and **60 sampled
+overlapping occupied cells** in each direction, and at least **72%** of the
+overlapping occupied samples within **0.18 m** of a wall in the other map.
+It also needs at least 20 mutual visual feature matches, 18 fit inliers
+(at least 45% of the matches), and features spread over at least 2 m
+with non-collinear geometry. Before acceptance, two distinct map pairs must
+produce consistent transforms. The readout shows the latest candidate's checks;
+overlap percentages are unknown until the matcher finds a candidate transform.
+
+Practically, give both robots a view of the same room **and** its doorway or
+an asymmetric junction. A long straight hallway can exceed 12% overlap and
+still have too little information to place the maps along the hallway.
 
 ## Diagnose
 

@@ -202,6 +202,9 @@ def main():
             (src/'nav2.launch.py').write_text('from pathlib import Path\nFOLDER = Path(__file__).resolve().parent\n# nav2_params\n')
             (src/'frontier_explorer.py').write_text(self.source())
             (src/'web_map.py').write_text("TOPIC = '/map'\n")
+            (src/'exploration_nav.xml').write_text(
+                '<root><RoundRobin><Wait/><BackUp/></RoundRobin></root>')
+
             (src/'nav2_params_swarm1.yaml').write_text('''
 global_costmap:
   global_costmap:
@@ -233,6 +236,11 @@ bt_navigator:
             self.assertIn('/swarm/checked_cmd_vel', (folder/'nav2_params_swarm1.yaml').read_text())
             self.assertIn(str(folder/'manual_nav.xml'), (folder/'nav2_params_swarm1.yaml').read_text())
             self.assertIn('/swarm/merged_map', (folder/'web_map.py').read_text())
+            backup = (folder/'exploration_nav.xml').read_text()
+            self.assertIn('WouldAPlannerRecoveryHelp', backup)
+            self.assertIn('WouldAControllerRecoveryHelp', backup)
+            self.assertIn('<Wait', backup)
+            self.assertIn('<BackUp', backup)
 
 
 class ReservationLifecycleTests(unittest.TestCase):

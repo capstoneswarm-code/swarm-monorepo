@@ -1,0 +1,117 @@
+"""Capture viewer diagnostics without putting them on the coordination channel."""
+import math
+import time
+
+from geometry_msgs.msg import PolygonStamped, TwistStamped
+from nav_msgs.msg import Odometry, Path
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.time import Time
+from std_msgs.msg import String
+from nav2_msgs.msg import CollisionMonitorState
+from tf2_ros import TransformException
+
+from clearance_overlay import footprint_radius
+from web_map import navigation_points, validate_frontiers
+
+
+class Diagnostics:
+    def __init__(self, node) -> None:
+        self.node = node
+        self.values = {}
+        self.plan = None
+        self.status = ""
+        self.motion = {}
+        sensor = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        display = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        node.create_subscription(Path, "/plan", self.on_plan, sensor)
+        node.create_subscription(String, "/exploration/frontiers", self.on_frontiers, display)
+        node.create_subscription(String, "/exploration/status", self.on_status, display)
+        for name, topic in (
+            ("Nav2", "/nav2_cmd_vel"),
+            ("Smoothed", "/cmd_vel_smoothed"),
+            ("After collision check", "/swarm/checked_cmd_vel"),
+            ("To wheel bridge", "/hardware_demo/nav_cmd_vel"),
+        ):
+            node.create_subscription(TwistStamped, topic,
+                lambda msg, name=name: self.on_motion(name, msg.twist, msg.header), sensor)
+        for name, topic in (("Wheel odometry", "/hardware_demo/wheel_odom"),
+                            ("EKF odometry", "/hardware_demo/odometry/filtered")):
+            node.create_subscription(Odometry, topic,
+                lambda msg, name=name: self.on_motion(name, msg.twist.twist, msg.header), sensor)
+        node.create_subscription(CollisionMonitorState, "/collision_monitor_state",
+                                 self.on_collision, sensor)
+        for name in ("local", "global"):
+            node.create_subscription(PolygonStamped, f"/{name}_costmap/published_footprint",
+                                     lambda msg, name=name: self.on_footprint(msg, name), sensor)
+        node.create_timer(0.5, self.render_plan)
+
+    def on_motion(self, name, twist, header) -> None:
+        v, w = twist.linear.x, twist.angular.z
+        age = (self.node.get_clock().now().nanoseconds-Time.from_msg(header.stamp).nanoseconds)*1e-9
+        if math.isfinite(v) and math.isfinite(w) and -0.1 <= age < 0.8:
+            self.motion[name] = [round(v, 3), round(w, 3)], time.monotonic()+0.9
+
+    def on_collision(self, msg) -> None:
+        self.values["collision"] = dict(action=int(msg.action_type),
+                                        zone=msg.polygon_name), time.monotonic()+1.5
+
+    def on_status(self, msg: String) -> None:
+        self.status = msg.data
+
+    def on_plan(self, msg: Path) -> None:
+        self.plan = msg
+
+    def render_plan(self) -> None:
+        msg, self.plan = self.plan, None
+        if msg is None:
+            return
+        stamp = Time.from_msg(msg.header.stamp)
+        age = (self.node.get_clock().now().nanoseconds-stamp.nanoseconds)*1e-9
+        if not msg.poses or not msg.header.frame_id or not -0.5 <= age <= 8.0:
+            self.values.pop("navigation", None)
+            return
+        try:
+            tf = (None if msg.header.frame_id == "map" else
+                  self.node.tf.lookup_transform("map", msg.header.frame_id, stamp))
+            points = navigation_points(msg, tf)
+            self.values["navigation"] = (dict(points=points, source_points=len(msg.poses),
+                                              frame="map", topic="/plan"), time.monotonic()+8.0)
+        except (TransformException, ValueError):
+            self.values.pop("navigation", None)
+
+    def on_frontiers(self, msg: String) -> None:
+        try:
+            f = validate_frontiers(msg.data, 0, self.node.get_clock().now().nanoseconds)
+            # Bound independent viewer traffic without changing reported counts.
+            for group in f["groups"].values():
+                points = group["points"]
+                group["points"] = points[::max(1, math.ceil(len(points)/600))]
+            self.values["frontiers"] = f, time.monotonic()+5.0
+        except (ValueError, TypeError, KeyError, OverflowError):
+            pass
+
+    def on_footprint(self, msg: PolygonStamped, name: str) -> None:
+        stamp = Time.from_msg(msg.header.stamp)
+        age = (self.node.get_clock().now().nanoseconds-stamp.nanoseconds)*1e-9
+        if not msg.header.frame_id or not -0.5 <= age <= 5.0:
+            return
+        try:
+            trans, quat = (0, 0, 0), (0, 0, 0, 1)
+            if msg.header.frame_id != "base_link":
+                tf = self.node.tf.lookup_transform("base_link", msg.header.frame_id, stamp)
+                t, q = tf.transform.translation, tf.transform.rotation
+                trans, quat = (t.x, t.y, t.z), (q.x, q.y, q.z, q.w)
+            radius = footprint_radius([(p.x,p.y,p.z) for p in msg.polygon.points], trans, quat)
+            self.values[name] = dict(radius=radius), time.monotonic()+5.0
+        except (TransformException, ValueError):
+            pass
+
+    def state(self) -> dict:
+        now = time.monotonic()
+        values = {name: value for name, (value, expiry) in self.values.copy().items()
+                  if expiry > now}
+        values["clearance"] = {k: values.pop(k) for k in ("local", "global") if k in values}
+        values["status"] = self.status
+        values["motion"] = {name: value for name, (value, expiry) in self.motion.copy().items()
+                            if expiry > now}
+        return values

@@ -18,13 +18,29 @@ canvas:active{cursor:grabbing}
 #details{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
 .robot{border:1px solid #344758;border-radius:8px;padding:9px 13px}
 small{color:#adc0d0}
+#layers{display:flex;flex-wrap:wrap;gap:12px;padding:0 0 12px}
+#layers label{white-space:nowrap}
+#registration{margin:0 0 12px;font-size:.9rem;color:#adc0d0}
+h2 a{float:right;font-weight:normal;color:#a4d9ff}
+table{width:100%;font-size:.83rem;border-collapse:collapse}
+td,th{padding:3px 7px;text-align:left}
+td:not(:first-child),th:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}
 button{padding:6px 12px;font:inherit;border:1px solid #496277;border-radius:6px;background:#213344}
 @media(max-width:800px){#maps{grid-template-columns:1fr}canvas{height:48vh}}
 </style>
 <header><h1>Swarm cooperative mapping</h1><button id="fit">Fit maps</button></header>
 <p id="status" role="status">Connecting…</p>
+<p id="registration"></p>
+<div id="layers" aria-label="Map layers">
+<label><input type="checkbox" id="points"> 2D points</label>
+<label><input type="checkbox" id="scan"> Latest scan</label>
+<label><input type="checkbox" id="nav"> Navigation waypoints</label>
+<label><input type="checkbox" id="frontiers"> Frontier candidates</label>
+<label><input type="checkbox" id="clearance" checked> Navigation clearance</label>
+<label><input type="checkbox" id="motion" checked> Motion diagnostics</label>
+</div>
 <main id="maps"></main>
 <div id="details"></div>
-<p><small>Drag to pan · scroll to zoom · colored rings mark robots · × marks each reserved goal.</small></p>
+<p><small>Drag to pan · scroll to zoom · colored rings mark robots · × marks each reserved goal. Open Inspect to measure distances or areas and export the map.</small></p>
 <script src="/viewer.js" defer></script>
 </html>

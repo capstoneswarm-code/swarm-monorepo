@@ -23,6 +23,8 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 from core import Grid, MAX_BODY, SEPARATION, agreement, inverse, merge, near_transform, register, transform
 from distributed import ScanMatcher, compose, consensus
+from diagnostics import Diagnostics
+from inspection import Inspector, pose_state
 
 PROTOCOL = 2
 POSE_TTL = 0.9
@@ -56,6 +58,8 @@ class PeerNode(Node):
         self.raw_at = self.pose_at = self.peer_at = self.intent_at = -math.inf
         self.pose = self.intent = self.remote = self.alignment = self.output = None
         self.scan = self.edge = None
+        self.remote_debug = None
+        self.registration = {"reason": "Waiting for two local maps"}
         self.last_scan = self.edge_at = -math.inf
         self.previous_seed = self.checked = None
         self.registered = False
@@ -76,9 +80,12 @@ class PeerNode(Node):
         self.listener = TransformListener(self.tf, self)
         self.create_timer(0.10, self.publish_state)
         self.create_timer(0.75, self.publish_map)
+        self.debug = Diagnostics(self)
+        self.inspector = Inspector(self)
         self.http = ThreadingHTTPServer(("127.0.0.1", port), self.handler())
         self.threads = [threading.Thread(target=f, daemon=True) for f in (
-            self.http.serve_forever, self.state_loop, self.map_loop, self.registration_loop)]
+            self.http.serve_forever, self.state_loop, self.map_loop, self.debug_loop,
+            self.registration_loop)]
         for thread in self.threads:
             thread.start()
 
@@ -90,6 +97,15 @@ class PeerNode(Node):
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 self.connection.settimeout(3)
+                if self.path.startswith("/inspect/"):
+                    try:
+                        payload, mime, filename = node.inspector.get(self.path)
+                    except (ValueError, KeyError, TypeError) as error:
+                        self.reply(400, json_bytes({"error": str(error)}), "application/json")
+                        return
+                    self.reply(200, payload if isinstance(payload, bytes) else json_bytes(payload),
+                               mime, filename)
+                    return
                 with node.lock:
                     if self.path == "/state":
                         obj = node.state()
@@ -97,6 +113,8 @@ class PeerNode(Node):
                         obj = dict(run_id=node.run_id, grid=node.packet)
                     elif self.path == "/view":
                         obj = node.view()
+                    elif self.path == "/debug":
+                        obj = node.debug_state()
                     else:
                         obj = None
                 if obj is not None:
@@ -108,7 +126,12 @@ class PeerNode(Node):
                 else:
                     self.send_error(404)
                     return
-                self.send_response(200)
+                self.reply(200, body, mime)
+
+            def reply(self, code, body, mime, filename=None):
+                self.send_response(code)
+                if filename:
+                    self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
                 self.send_header("Content-Type", mime)
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(body)))
@@ -157,7 +180,7 @@ class PeerNode(Node):
 
     def on_scan(self, msg: LaserScan) -> None:
         now = time.monotonic()
-        if now-self.last_scan < 0.8 or not self.registered:
+        if now-self.last_scan < 0.8:
             return
         try:
             stamp = Time.from_msg(msg.header.stamp)
@@ -204,6 +227,8 @@ class PeerNode(Node):
                         self.alignment = self.output = self.edge = self.remote_map = None
                         self.previous_seed = self.checked = self.last_pair = None
                         self.closures = 0
+                        self.remote_debug = None
+                        self.registration = {"reason": "Peer restarted; waiting for new maps"}
                     self.remote, self.peer_at = state, time.monotonic()
             except (OSError, ValueError, KeyError, TypeError):
                 pass
@@ -273,7 +298,9 @@ class PeerNode(Node):
             active = None
         if self.owner and active is None and key != self.checked:
             self.checked = key
-            result = register(local, peer)
+            report = {}
+            result = register(local, peer, report)
+            self.registration = report
             if result is not None:
                 pose, quality = result
                 previous = self.previous_seed
@@ -281,7 +308,10 @@ class PeerNode(Node):
                     self.generation += 1
                     active = dict(epochs=epochs, pose=pose, id=self.generation,
                                   lineage=self.generation, closures=0)
+                    self.registration = {**report, "reason": "Overlap verified; waiting for peer validation"}
                     self.get_logger().info(f"Overlap accepted: {quality}")
+                else:
+                    self.registration = {**report, "reason": "First fit passed; waiting for a second consistent snapshot pair"}
                 self.previous_seed = epochs, pose
             else:
                 self.previous_seed = None
@@ -294,8 +324,10 @@ class PeerNode(Node):
         local_from_peer = canonical if self.owner else inverse(canonical)
         output_key = (key, active["id"])
         if not old_output or old_output["key"] != output_key:
-            if agreement(local, peer, local_from_peer) is None:
+            report = {}
+            if agreement(local, peer, local_from_peer, report) is None:
                 with self.lock:
+                    self.registration = {**report, "reason": "Map agreement fell below threshold"}
                     self.output = self.edge = None
                     if self.owner:
                         self.alignment = self.previous_seed = None
@@ -309,6 +341,8 @@ class PeerNode(Node):
                                    grid=grid, packet=packet)
                 if self.owner:
                     self.alignment = active
+                self.registration = {**self.registration, **report,
+                                     "reason": "Overlap accepted"}
 
         # Each Pi computes a constraint from its own live LiDAR against the
         # other Pi's independently optimized submap. Commit only reciprocal,
@@ -425,15 +459,78 @@ class PeerNode(Node):
         remote, cached = self.remote, self.remote_map
         paired = self.paired(now)
         local = self.state()
+        local["debug"] = self.debug_state()
         online = bool(remote and now-self.peer_at < POSE_TTL)
+        debug = self.cached_debug(now) if online else {}
+        registration = self.registration if self.owner or paired else debug.get("registration", self.registration)
         return dict(
-            mode=self.mode, local=local,
-            remote={**remote, "online": online} if remote else dict(robot=self.peer, online=False),
+            mode=self.mode, local=local, registration=registration,
+            remote={**remote, "online": online, "debug": debug} if remote else dict(robot=self.peer, online=False),
             grids={self.robot: None if paired else self.packet,
                    self.peer: cached[1] if cached and not paired else None,
                    "shared": self.output["packet"] if paired else None},
             shared=self.output["pose"] if paired else None,
         )
+
+    def debug_state(self) -> dict:
+        debug = self.debug.state()
+        scan = self.scan
+        if scan and time.monotonic()-scan[3] < 1.8:
+            debug["scan"] = transform(scan[1], scan[2]).round(4).tolist()
+        return dict(debug, registration=self.registration, run_id=self.run_id)
+
+    def cached_debug(self, now: float) -> dict:
+        stored = self.remote_debug
+        if stored and self.remote and stored[0]["run_id"] == self.remote["run_id"] and now-stored[1] < 2.5:
+            return stored[0]
+        return {}
+
+    def debug_loop(self) -> None:
+        while not self.stop.is_set():
+            with self.lock:
+                online = self.remote and time.monotonic()-self.peer_at < POSE_TTL
+            if online:
+                try:
+                    data = self.fetch("/debug", 0.6)
+                    with self.lock:
+                        if self.remote and data.get("run_id") == self.remote["run_id"]:
+                            self.remote_debug = data, time.monotonic()
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass  # A missing debug channel has no effect on motion.
+            self.stop.wait(0.85)
+
+    def inspection_data(self, key: str) -> tuple:
+        with self.lock:
+            now = time.monotonic()
+            local = self.state()
+            remote = self.remote if self.remote and now-self.peer_at < POSE_TTL else None
+            cached = self.remote_map
+            if key == "shared":
+                output = self.output if self.paired(now) else None
+                grid, packet = (output["grid"], output["packet"]) if output else (None, None)
+                robot, debug = local, self.debug_state()
+                state = pose_state(robot, debug)
+                scans = list(debug.get("scan", []))
+                if output and remote:
+                    peer_debug = self.cached_debug(now)
+                    state["peer"] = pose_state(remote, peer_debug, output["pose"])
+                    points = peer_debug.get("scan")
+                    if points:
+                        scans += transform(points, output["pose"]).tolist()
+            elif key == self.robot:
+                grid, packet = self.raw, self.packet
+                robot, debug = local, self.debug_state()
+                state = pose_state(robot, debug)
+                scans = debug.get("scan", [])
+            else:
+                grid, packet = (cached[2], cached[1]) if cached else (None, None)
+                robot, debug = remote or {}, self.cached_debug(now) if remote else {}
+                state = pose_state(robot, debug)
+                scans = debug.get("scan", [])
+            version = packet["revision"] if packet else None
+            state.update(version=version, run_id=robot.get("run_id", ""),
+                         viewer_id=f"{self.run_id}/{key}")
+            return grid, version, state, dict(points=scans, frame="map") if scans else None
 
     def close(self) -> None:
         self.stop.set()

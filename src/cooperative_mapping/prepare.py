@@ -2,6 +2,7 @@
 import ast
 from pathlib import Path
 import shutil
+import xml.etree.ElementTree as ET
 
 import yaml
 
@@ -50,6 +51,13 @@ if self.future is None and not self.cooperation.dispatch_allowed():
     return
 ''')
             self.counts['step'] += 1
+        elif node.name == 'publish_frontiers':
+            for call in ast.walk(node):
+                if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                        and call.func.id == 'display_groups'):
+                    expr = ast.parse('self.cooperation.filter(connected, self.geometry)[0]',
+                                     mode='eval').body
+                    call.keywords.append(ast.keyword(arg='allowed_connected', value=expr))
         elif node.name == 'finish':
             node.body[0:0] = statements('self.cooperation.release()')
             self.counts['finish'] += 1
@@ -116,6 +124,24 @@ def patch_explorer(source):
     return result
 
 
+def guard_backup(tree_path: Path) -> None:
+    """A planner-only failure may clear or wait, but must not trigger reverse."""
+    tree = ET.parse(tree_path)
+    for parent in list(tree.iter()):
+        for i, child in enumerate(list(parent)):
+            if child.tag != 'BackUp':
+                continue
+            gate = ET.Element('Sequence', name='BackUpOnlyForControllerFailure')
+            planner = ET.SubElement(gate, 'Inverter')
+            ET.SubElement(planner, 'WouldAPlannerRecoveryHelp', error_code='{compute_path_error_code}')
+            ET.SubElement(gate, 'WouldAControllerRecoveryHelp', error_code='{follow_path_error_code}')
+            parent.remove(child)
+            gate.append(child)
+            parent.insert(i, gate)
+    ET.indent(tree, space='  ')
+    tree.write(tree_path, encoding='unicode')
+
+
 def prepare(root, robot):
     root = Path(root).resolve()
     source = root/'src/wheel_ekf_demo'
@@ -165,6 +191,20 @@ def prepare(root, robot):
     for path in source.iterdir():
         if path.is_file() and path.suffix in ('.py', '.yaml', '.xml', '.sh', '.html') and 'generated' not in path.name:
             shutil.copy2(path, folder/path.name)
+    for name in ('exploration_nav.xml', 'home_nav.xml'):
+        if (folder/name).is_file():
+            guard_backup(folder/name)
+    overlay = folder/'frontier_overlay.py'
+    if overlay.is_file():
+        code = overlay.read_text()
+        old = 'excluded, exclusion_radius):'
+        marker = '    masks = dict(boundary=boundary, eligible=eligible,'
+        if code.count(old) != 1 or code.count(marker) != 1:
+            raise ValueError('Unexpected frontier overlay signature in single-robot source')
+        code = code.replace(old, 'excluded, exclusion_radius, allowed_connected=None):', 1)
+        code = code.replace(marker, '    if allowed_connected is not None:\n'
+                            '        eligible &= allowed_connected\n' + marker, 1)
+        overlay.write_text(code)
     (folder/'frontier_explorer.py').write_text(patched)
     (folder/config_path.name).write_text(yaml.safe_dump(config, sort_keys=False))
     # Compatibility with launch versions that still load the unsuffixed name.
