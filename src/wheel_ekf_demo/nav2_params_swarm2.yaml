@@ -38,13 +38,13 @@ controller_server:
       stateful: true
     FollowPath:
       plugin: nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
-      desired_linear_vel: 0.4
-      lookahead_dist: 0.7
+      desired_linear_vel: 0.5
+      lookahead_dist: 2.0
       use_velocity_scaled_lookahead_dist: false
       min_approach_linear_velocity: 0.12
       approach_velocity_scaling_dist: 0.6
-      rotate_to_heading_angular_vel: 0.65
-      rotate_to_heading_min_angle: 1.0
+      rotate_to_heading_angular_vel: 2.0
+      rotate_to_heading_min_angle: 0.2
       use_rotate_to_heading: true
       allow_reversing: false
       max_angular_accel: 10.0
@@ -73,13 +73,13 @@ controller_server:
       stateful: true
     HomeFollowPath:
       plugin: nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
-      desired_linear_vel: 1.0
-      lookahead_dist: 0.7
+      desired_linear_vel: 0.5
+      lookahead_dist: 2.0
       use_velocity_scaled_lookahead_dist: false
       min_approach_linear_velocity: 0.12
       approach_velocity_scaling_dist: 0.6
-      rotate_to_heading_angular_vel: 0.65
-      rotate_to_heading_min_angle: 1.0
+      rotate_to_heading_angular_vel: 2.0
+      rotate_to_heading_min_angle: 0.2
       use_rotate_to_heading: true
       allow_reversing: false
       max_angular_accel: 10.0
@@ -181,11 +181,8 @@ behavior_server:
     min_rotational_vel: 0.2
     rotational_acc_lim: 1.2
     behavior_plugins:
-    - spin
     - backup
     - wait
-    spin:
-      plugin: nav2_behaviors::Spin
     backup:
       plugin: nav2_behaviors::BackUp
     wait:
@@ -201,7 +198,8 @@ bt_navigator:
     - navigate_to_pose
     navigate_to_pose:
       plugin: nav2_bt_navigator::NavigateToPoseNavigator
-    default_nav_to_pose_bt_xml: /home/swarm2/Documents/swarm-mono/src/wheel_ekf_demo/manual_nav.xml
+    default_nav_to_pose_bt_xml: no_spin_default_nav_to_pose_bt_xml.xml
+    default_nav_through_poses_bt_xml: no_spin_default_nav_through_poses_bt_xml.xml
 velocity_smoother:
   ros__parameters:
     use_sim_time: false
@@ -218,13 +216,13 @@ velocity_smoother:
     - 0.0
     - -2.0
     max_accel:
-    - 0.4
+    - 0.5
     - 0.0
     - 1.2
     max_decel:
-    - -0.6
+    - -0.5
     - 0.0
-    - -1.6
+    - -1.2
     deadband_velocity:
     - 0.0
     - 0.0

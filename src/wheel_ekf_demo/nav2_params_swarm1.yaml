@@ -44,7 +44,7 @@ controller_server:
       min_approach_linear_velocity: 0.12
       approach_velocity_scaling_dist: 0.6
       rotate_to_heading_angular_vel: 2.0
-      rotate_to_heading_min_angle: 1.0
+      rotate_to_heading_min_angle: 0.2
       use_rotate_to_heading: true
       allow_reversing: false
       max_angular_accel: 10.0
@@ -79,7 +79,7 @@ controller_server:
       min_approach_linear_velocity: 0.12
       approach_velocity_scaling_dist: 0.6
       rotate_to_heading_angular_vel: 2.0
-      rotate_to_heading_min_angle: 1.0
+      rotate_to_heading_min_angle: 0.2
       use_rotate_to_heading: true
       allow_reversing: false
       max_angular_accel: 10.0
@@ -181,11 +181,8 @@ behavior_server:
     min_rotational_vel: 0.2
     rotational_acc_lim: 1.2
     behavior_plugins:
-    - spin
     - backup
     - wait
-    spin:
-      plugin: nav2_behaviors::Spin
     backup:
       plugin: nav2_behaviors::BackUp
     wait:
@@ -219,13 +216,13 @@ velocity_smoother:
     - 0.0
     - -2.0
     max_accel:
-    - 1.0
+    - 0.5
     - 0.0
     - 1.2
     max_decel:
-    - -1.0
+    - -0.5
     - 0.0
-    - -1.6
+    - -1.2
     deadband_velocity:
     - 0.0
     - 0.0
