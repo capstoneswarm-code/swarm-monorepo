@@ -22,9 +22,9 @@ import yaml
 
 import frontier_explorer as fe
 from clearance_overlay import footprint_geometry
-from lattice_frontiers import FootprintGrid, angle_delta, fitting_headings, plan_poses, swept_path_fits
+from lattice_frontiers import FootprintGrid, angle_delta, fitting_headings, plan_poses, swept_path_fits, stopping_path_problem, remaining_path
 from map_analysis import export_zip, snapshot_payload
-from navigation_profile import LATTICE_FILE, configure
+from navigation_profile import LATTICE_FILE, configure, ORIENTED_PADDING
 from web_map import Shared, validate_frontiers
 
 HERE = Path(__file__).resolve().parent
@@ -182,7 +182,7 @@ class ProfileTests(unittest.TestCase):
                 with self.assertWarnsRegex(UserWarning,"provisional"):
                     demo, _ = configure(template,"mini_demo",None,pending,True)
                 measured, _ = configure(template,"mini_demo",None,calibration,True)
-                self.assertEqual(measured["collision_monitor"],legacy["collision_monitor"])
+                self.assertNotEqual(measured["collision_monitor"],legacy["collision_monitor"])
                 for old in (standard,legacy):
                     g = old["global_costmap"]["global_costmap"]["ros__parameters"]
                     self.assertNotIn("footprint", g)
@@ -194,11 +194,12 @@ class ProfileTests(unittest.TestCase):
                 for name in ("local_costmap","global_costmap"):
                     g = demo[name][name]["ros__parameters"]
                     self.assertEqual(g["resolution"], .02)
-                    self.assertEqual(g["footprint_padding"], .01)
+                    self.assertEqual(g["footprint_padding"], ORIENTED_PADDING)
                     self.assertEqual(json.loads(g["footprint"])[0], [.187325,.0762])
                 zone = demo["collision_monitor"]["ros__parameters"]["StopZone"]
-                self.assertAlmostEqual(json.loads(zone["straight_ahead"]["points"])[0][0],BODY[0]+.07)
-                self.assertEqual(demo["controller_server"],legacy["controller_server"])
+                self.assertAlmostEqual(json.loads(zone["straight_ahead"]["points"])[0][0],BODY[0]+.07+ORIENTED_PADDING-.01)
+                self.assertEqual(demo["controller_server"]["ros__parameters"]["FollowPath"]["lookahead_dist"], .12)
+                self.assertEqual(legacy["controller_server"]["ros__parameters"]["FollowPath"]["lookahead_dist"], .22)
                 self.assertEqual(demo["velocity_smoother"],legacy["velocity_smoother"])
                 with self.assertRaisesRegex(ValueError,"requires profile"):
                     configure(template,"standard",None,None,True)
@@ -206,6 +207,53 @@ class ProfileTests(unittest.TestCase):
             calibration.write_text(yaml.safe_dump(data))
             with self.assertRaises(ValueError):
                 configure(template,"mini_demo",None,calibration,True)
+
+    def test_directional_stopping_geometry(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            cfg, _ = configure(HERE/"nav2_params_swarm1.yaml", "mini_demo", None, None, True)
+        smooth = cfg["velocity_smoother"]["ros__parameters"]
+        zone = cfg["collision_monitor"]["ros__parameters"]["StopZone"]
+        body = tuple(v+ORIENTED_PADDING-.01 for v in BODY)
+        for name in ("global_costmap", "local_costmap"):
+            params = cfg[name][name]["ros__parameters"]
+            self.assertNotIn("robot_radius", params)
+            points = np.array(json.loads(params["footprint"]))
+            pad = params["footprint_padding"]
+            self.assertTrue(np.allclose(points.max(0)+pad, [body[0], body[2]]))
+            self.assertTrue(np.allclose(points.min(0)-pad, [-body[1], -body[3]]))
+        corners = np.array([[body[0], body[2]], [-body[1], body[2]],
+                            [-body[1], -body[3]], [body[0], -body[3]]])
+        for v in np.linspace(smooth["min_velocity"][0], smooth["max_velocity"][0], 15):
+            for w in np.linspace(-.4, .4, 17):
+                name = next(n for n in zone["velocity_polygons"]
+                            if zone[n]["linear_min"] <= v <= zone[n]["linear_max"]
+                            and zone[n]["theta_min"] <= w <= zone[n]["theta_max"])
+                self.assertNotEqual(name, "swept")
+                poly = np.array(json.loads(zone[name]["points"]))
+                low, high = poly.min(0), poly.max(0)
+                for theta in np.linspace(-abs(w)*.5, abs(w)*.5, 7):
+                    c, t = math.cos(theta), math.sin(theta)
+                    rotated = corners @ np.array([[c,t],[-t,c]])
+                    for d in (0., .07):
+                        for heading in (-abs(w)*.5, 0., abs(w)*.5):
+                            if v == 0 and w == 0:
+                                shift = np.zeros(2)
+                            else:
+                                shift = np.array([math.cos(heading), math.sin(heading)])*d*(1 if v >= 0 else -1)
+                            self.assertTrue(np.all(rotated+shift >= low-1e-9))
+                            self.assertTrue(np.all(rotated+shift <= high+1e-9))
+        full = np.array(json.loads(zone["ahead_full"]["points"]))
+        self.assertLess(np.ptp(full[:,1]), .32)
+        self.assertGreater(full[:,0].max(), BODY[0]+.07)
+        self.assertGreater(full[:,0].min(), -.14)
+        self.assertEqual(zone["min_points"], 1)
+
+    def test_no_fabricated_goal_segment(self):
+        near = (GOAL[0]-.035, GOAL[1], 0.)
+        poses = plan_poses(path(START, near), START, GOAL, .07)
+        self.assertEqual(poses[-1], near)
+        self.assertEqual(len(poses), 3)
 
     def test_launch_wires_matching_extents_and_enables_exploration(self):
         from shutil import copy
@@ -260,13 +308,15 @@ class ActionTests(unittest.TestCase):
         modules["geometry_msgs.msg"].PoseStamped = lambda: stamped(0.,0.,0.)
         modules["nav2_msgs.action"].ComputePathToPose.Goal = NS
         modules["nav2_msgs.action"].NavigateToPose.Goal = NS
+        modules["nav2_msgs.action"].FollowPath.Goal = NS
         rect = "[[0.187325,0.0762],[-0.0762,0.0762],[-0.0762,-0.0762],[0.187325,-0.0762]]"
         with patch.dict(sys.modules,modules), patch.object(sys,"argv",[
                 "explorer","--radius",".20223","--profile","mini_demo","--footprint",rect,"--padding",".01"]):
             fe.main()
         n = self.n = modules["rclpy"].spin.call_args.args[0]
-        n.planner, n.navigate = Mock(), Mock()
+        n.planner, n.navigate, n.follow = Mock(), Mock(), Mock()
         n.planner.server_is_ready.return_value = True
+        n.follow.server_is_ready.return_value = True
         n.live_pose = lambda: NS(transform=NS(translation=NS(x=START[0],y=START[1]), rotation=stamped(*START).pose.orientation))
         n.fresh_scan, n.nav_ready = lambda: True, lambda: True
         n.map_received = n.cost_received = 100.
@@ -283,6 +333,7 @@ class ActionTests(unittest.TestCase):
             self.n.step()
         self.assertEqual(self.n.phase,"plan_handle")
         self.n.navigate.send_goal_async.assert_not_called()
+        self.n.follow.send_goal_async.assert_not_called()
 
     def complete(self, status, code, planner_path=None):
         n = self.n
@@ -301,12 +352,15 @@ class ActionTests(unittest.TestCase):
         request = n.planner.send_goal_async.call_args.args[0]
         self.assertFalse(request.use_start)
         self.assertEqual(request.planner_id,"GridBased")
-        self.complete(4,0,path(START,GOAL))
+        planned = path(START,GOAL)
+        self.complete(4,0,planned)
         self.assertEqual(n.phase,"nav_handle")
         self.assertEqual(n.confirmed,n.goal)
-        nav = n.navigate.send_goal_async.call_args.args[0]
-        self.assertTrue(nav.behavior_tree.endswith("exploration_nav.xml"))
-        self.assertEqual(nav.pose.pose.orientation,request.goal.pose.orientation)
+        nav = n.follow.send_goal_async.call_args.args[0]
+        self.assertIs(nav.path, planned)
+        self.assertEqual(nav.controller_id, "FollowPath")
+        self.assertEqual(nav.goal_checker_id, "explore_goal_checker")
+        n.navigate.send_goal_async.assert_not_called()
 
     def test_stale_scan_and_late_ack_never_dispatch(self):
         self.select()
@@ -329,6 +383,7 @@ class ActionTests(unittest.TestCase):
                 self.complete(status,code,planner_path)
                 self.assertFalse(self.n.failed_regions)
                 self.n.navigate.send_goal_async.assert_not_called()
+                self.n.follow.send_goal_async.assert_not_called()
 
     def test_no_path_retries_headings_then_another_location(self):
         n = self.n
@@ -348,6 +403,7 @@ class ActionTests(unittest.TestCase):
         self.assertNotEqual(n.goal[:2],first)
         self.assertEqual(n.phase,"plan_handle")
         n.navigate.send_goal_async.assert_not_called()
+        n.follow.send_goal_async.assert_not_called()
 
     def test_obstructed_path_and_wrong_resolution(self):
         n = self.n
@@ -360,6 +416,7 @@ class ActionTests(unittest.TestCase):
         n.cost_grid.free[12:24,42] = False
         self.complete(4,0,path(START,GOAL))
         n.navigate.send_goal_async.assert_not_called()
+        n.follow.send_goal_async.assert_not_called()
 
     def test_home_preflights_exact_heading_and_preserves_attempt_budget(self):
         n = self.n
@@ -371,11 +428,40 @@ class ActionTests(unittest.TestCase):
         n.next_goal=0
         self.select()
         self.complete(4,0,path(START,n.home))
-        nav = n.navigate.send_goal_async.call_args.args[0]
-        self.assertTrue(nav.behavior_tree.endswith("home_nav.xml"))
-        self.assertAlmostEqual(nav.pose.pose.orientation.z,math.sin(.015))
+        nav = n.follow.send_goal_async.call_args.args[0]
+        self.assertEqual(nav.controller_id, "HomeFollowPath")
+        self.assertEqual(nav.goal_checker_id, "home_goal_checker")
+        self.assertAlmostEqual(nav.path.poses[-1].pose.orientation.z,math.sin(.015))
         n.finish(101.,"home",reached=True)
         self.assertTrue(n.mission_done)
+
+
+    def test_cooldown_cannot_prevent_return_home(self):
+        n = self.n
+        n.home = (0.,0.,0.)
+        n.exhausted_since = 100.
+        n.rejected.append((.7,.35,160.))
+        n.start_home = Mock()
+        with patch.object(fe.time,"monotonic",return_value=116.):
+            n.map_received = n.cost_received = 116.
+            n.step()
+        self.assertTrue(n.home_requested)
+        n.start_home.assert_called_once()
+
+    def test_invalidated_route_cancels_before_replacement(self):
+        self.select()
+        n = self.n
+        self.complete(4,0,path(START,GOAL))
+        handle = Mock(accepted=True)
+        handle.get_result_async.return_value = Future()
+        n.future = future(handle)
+        n.advance(100.6,True)
+        n.cost_grid.free[12:24,42] = False
+        n.cost_revision += 1
+        n.advance(100.8,True)
+        handle.cancel_goal_async.assert_called_once()
+        self.assertEqual(n._cancel_reason,"validated route invalidated by map update")
+        self.assertEqual(n.follow.send_goal_async.call_count,1)
 
 
 class ViewerTests(unittest.TestCase):
@@ -406,6 +492,48 @@ class ViewerTests(unittest.TestCase):
         self.assertNotIn("unreachable",checked)
         with self.assertRaises(ValueError):
             validate_frontiers(json.dumps(data),12,13)
+
+
+
+
+class Update4Tests(unittest.TestCase):
+    def test_known_free_costmap_can_fill_slam_hole_but_not_occupied(self):
+        geometry = (.02, -1., -1., 0.)
+        raw = np.zeros((100,100),dtype=np.int8)
+        cost = np.zeros_like(raw,dtype=np.uint8)
+        raw[50,55] = -1
+        extent = BODY
+        def fits():
+            return swept_path_fits([(0.,0.,0.)],extent,(FootprintGrid(raw<=0,geometry),FootprintGrid(cost<254,geometry)))
+        self.assertTrue(fits())
+        cost[50,55]=255
+        self.assertFalse(fits())
+        cost[50,55]=0; raw[50,55]=100
+        self.assertFalse(fits())
+
+    def test_predicted_stop_clearance_and_rear_wall_departure(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            cfg,_ = configure(HERE/"nav2_params_swarm1.yaml","mini_demo",None,None,True)
+        zone = cfg["collision_monitor"]["ros__parameters"]["StopZone"]
+        geometry = (.01,-.50,-.50,0.)
+        raw = np.zeros((100,150),dtype=np.uint8)
+        # rear wall is 13 cm behind axle; forward path is physically clear.
+        raw[:,36:37]=254
+        def grid(): return FootprintGrid(raw!=254,geometry,raw=raw,outside_free=True)
+        self.assertIsNone(stopping_path_problem([(0.,0.,0.),(.12,0.,0.)],zone,(grid(),)))
+        self.assertIn("predicted StopZone", stopping_path_problem([(0.,0.,0.),(0.,0.,.2)],zone,(grid(),)))
+        raw[:,83:84]=254  # x=.33; a .08 m target fits chassis but not stopping envelope
+        self.assertTrue(swept_path_fits([(0.,0.,0.),(.08,0.,0.)],BODY,(grid(),)))
+        self.assertIn("predicted StopZone", stopping_path_problem([(0.,0.,0.),(.08,0.,0.)],zone,(grid(),)))
+
+    def test_route_progress_does_not_jump_to_far_loop(self):
+        poses = [(0.,0.,0.),(.2,0.,0.),(.4,0.,0.),(.6,0.,0.),(.01,0.,0.)]
+        index, suffix = remaining_path(poses,(.01,0.,0.),0,BODY)
+        self.assertEqual(index,0)
+        self.assertEqual(suffix[-1],poses[-1])
+        index,_ = remaining_path(poses,(.4,0.,0.),1,BODY)
+        self.assertEqual(index,2)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """Launch the single physical robot in live-SLAM exploration mode."""
 
 import os
+import json
 from pathlib import Path
 import sys
 import socket
@@ -69,7 +70,8 @@ def bringup(context):
         except PackageNotFoundError as error:
             raise RuntimeError("Smac is missing. Install ros-kilted-nav2-smac-planner on this Pi.") from error
         global_map = config["global_costmap"]["global_costmap"]["ros__parameters"]
-        explorer_args += ["--footprint", global_map["footprint"], "--padding", str(global_map["footprint_padding"])]
+        explorer_args += ["--footprint", global_map["footprint"], "--padding", str(global_map["footprint_padding"]),
+                          "--stop-zone", json.dumps(config["collision_monitor"]["ros__parameters"]["StopZone"])]
 
     navigator = config["bt_navigator"]["ros__parameters"]
     for key in ("default_nav_to_pose_bt_xml", "default_nav_through_poses_bt_xml"):

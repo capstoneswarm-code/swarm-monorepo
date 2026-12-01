@@ -12,8 +12,64 @@ def box(front: float, rear: float, left: float, right: float) -> str:
     return json.dumps([[front, left], [-rear, left], [-rear, -right], [front, -right]])
 
 
+def stopping_box(extents, travel, angle, direction):
+    """Bound all body corners during a stop; no assumed fixed turn centre.
+
+    Heading can move either way up to angle; centre travel is bounded by travel.
+    In a direction band the centre cannot move backwards relative to its
+    initial heading if the heading excursion is less than pi/2.
+    """
+    f, b, l, r = extents
+    corners = ((f,l), (-b,l), (-b,-r), (f,-r))
+    angle = min(abs(angle), math.pi)
+    xs, ys = [], []
+    for x, y in corners:
+        phase = math.atan2(y, x)
+        angles = [-angle, angle, 0.]
+        angles += [k*math.pi/2-phase for k in range(-4, 5)
+                   if -angle <= k*math.pi/2-phase <= angle]
+        for t in angles:
+            xs.append(x*math.cos(t)-y*math.sin(t))
+            ys.append(x*math.sin(t)+y*math.cos(t))
+    side = travel * math.sin(min(angle, math.pi/2))
+    ahead = travel if direction >= 0 or angle >= math.pi/2 else 0.
+    behind = travel if direction <= 0 or angle >= math.pi/2 else 0.
+    return box(max(xs)+ahead, -min(xs)+behind, max(ys)+side, -min(ys)+side)
+
+
+def oriented_stop_zones(zone, extents, travel, stop_time, radius, smooth):
+    """First match wins in Nav2 VelocityPolygon; fallback covers out-of-band commands."""
+    vmax, wmax = smooth["max_velocity"][0], smooth["max_velocity"][2]
+    vmin = smooth["min_velocity"][0]
+    horizon = max(.5, stop_time)
+    names = []
+    def add(name, points, lo, hi, angular):
+        names.append(name)
+        zone[name] = dict(points=points, linear_min=lo, linear_max=hi,
+                          theta_min=-angular, theta_max=angular)
+    add("rest", box(*extents), 0., 0., 0.)
+    add("straight_ahead", stopping_box(extents, travel, 0., 1), 0., vmax, 0.)
+    add("straight_back", stopping_box(extents, travel, 0., -1), vmin, 0., 0.)
+    # A pivot command can retain some translation from a preceding command.
+    # Use the full travel bound for uncertain prior linear motion; do not
+    # assume a pivot is stationary at the instant braking begins.
+    # For normal forward/backward motion, keep the directional envelope.
+    add("pivot", stopping_box(extents, travel, wmax*horizon, 0), 0., 0., wmax)
+    for rate, suffix in ((.10,"low"), (.20,"medium"), (wmax,"full")):
+        add("ahead_"+suffix, stopping_box(extents, travel, rate*horizon, 1), 0., vmax, rate)
+        add("back_"+suffix, stopping_box(extents, travel, rate*horizon, -1), vmin, 0., rate)
+    # Preserve the previous full-sweep safety envelope for unexpected commands.
+    extent = max(radius + math.sqrt(2)*.01, math.hypot(max(extents[:2]), max(extents[2:]))) + travel
+    add("swept", box(extent,extent,extent,extent), -1., 1., 4.)
+    zone.update(type="velocity_polygon", holonomic=False, min_points=1, velocity_polygons=names)
+
+
 LATTICE_FILE = Path(__file__).with_name("swarm_diff_drive_2cm.json")
 LATTICE_RESOLUTION = .02
+# Preserve ZIP #3 geometry and planner endpoint tolerance.
+ORIENTED_PADDING = .01
+ORIENTED_GOAL_MARGIN = 0.
+ORIENTED_GOAL_TOLERANCE = .05
 
 
 def configure(defaults: Path, profile: str, radius: float | None, chassis: Path | None,
@@ -60,6 +116,10 @@ def configure(defaults: Path, profile: str, radius: float | None, chassis: Path 
     if orientation_aware:
         global_map = config["global_costmap"]["global_costmap"]["ros__parameters"]
         global_map.update(footprint=box(front, rear, left, right), resolution=LATTICE_RESOLUTION)
+        # The rectangle, not a second circular radius, is authoritative.
+        for name in ("local_costmap", "global_costmap"):
+            params = config[name][name]["ros__parameters"]
+            params.pop("robot_radius", None)
         metadata = json.loads(LATTICE_FILE.read_text())["lattice_metadata"]
         if metadata["motion_model"] != "diff" or metadata["grid_resolution"] != LATTICE_RESOLUTION:
             raise ValueError("Expected a differential-drive primitive set at 0.02 m resolution")
@@ -84,6 +144,16 @@ def configure(defaults: Path, profile: str, radius: float | None, chassis: Path 
     control["explore_goal_checker"]["xy_goal_tolerance"] = .08
     padding = .01
     f, b, l, r = (v + padding for v in (front, rear, left, right))
+    if orientation_aware:
+        # Use the same padded extents as both costmaps and the explorer.
+        # Keep the existing minimum measured/provisional stop travel.
+        oriented_stop_zones(zone, (f,b,l,r), max(.07, travel), stop_time, radius, smooth)
+        for controller in ("FollowPath", "HomeFollowPath"):
+            # Lattice primitives have a 0.24 m arc radius. This parameter
+            # regulates speed, not feasibility. Shorter lookahead avoids
+            # cutting across a turn in a 2 cm grid.
+            control[controller].update(lookahead_dist=.12, regulated_linear_scaling_min_radius=.24)
+        return config, global_radius
     # A square enclosing the entire corner sweep also covers all intermediate headings.
     sweep = radius + math.sqrt(2) * padding
     travel = max(.07, travel)

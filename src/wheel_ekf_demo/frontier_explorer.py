@@ -2,6 +2,7 @@
 """Propose known-free frontier goals; let Nav2 plan and drive them."""
 
 import argparse
+from copy import deepcopy
 import json
 from frontier_overlay import display_groups, lattice_groups
 import math
@@ -11,8 +12,8 @@ from collections import deque
 
 import numpy as np
 from scipy import ndimage as ndi
-from lattice_frontiers import FootprintGrid, angle_delta, fitting_headings, plan_poses, pose_fits, swept_path_fits
-from navigation_profile import LATTICE_FILE, LATTICE_RESOLUTION
+from lattice_frontiers import FootprintGrid, angle_delta, fitting_headings, plan_poses, pose_fits, swept_path_fits, swept_path_problem, remaining_path, stopping_path_problem
+from navigation_profile import LATTICE_FILE, LATTICE_RESOLUTION, ORIENTED_GOAL_MARGIN, ORIENTED_GOAL_TOLERANCE
 
 
 # SLAM Toolbox's default grid publication interval is 5 seconds.
@@ -20,6 +21,9 @@ MAP_STALE_S = 15.0
 POSE_STALE_S = 1.0
 PREFERRED_GOAL_M = 3.0
 RETRY_AFTER_S = 60.0
+MINI_RETRY_S = 5.0
+MINI_EXHAUSTED_S = 15.0
+MINI_NO_PROGRESS_S = 45.0
 
 
 class StopWindow:
@@ -109,7 +113,7 @@ def grid_cell(x, y, geometry, offset=0.0):
 
 
 def scored_goals(mask, geometry, robot_x, robot_y, excluded, exclusion_radius,
-                 robot_yaw, min_distance):
+                 robot_yaw, min_distance, preferred_distance=PREFERRED_GOAL_M):
     rows, cols = np.nonzero(mask)
     xs, ys = world_points(rows, cols, geometry)
     distance = np.hypot(xs - robot_x, ys - robot_y)
@@ -119,7 +123,7 @@ def scored_goals(mask, geometry, robot_x, robot_y, excluded, exclusion_radius,
     bearings = np.arctan2(ys - robot_y, xs - robot_x)
     # Prefer a useful forward leg over short hops or reversals. Nearby and
     # behind-the-robot frontiers remain eligible when space is limited.
-    score = np.abs(distance - PREFERRED_GOAL_M) + 0.65 * (1 - np.cos(bearings - robot_yaw))
+    score = np.abs(distance - preferred_distance) + 0.65 * (1 - np.cos(bearings - robot_yaw))
     return xs[eligible], ys[eligible], bearings[eligible], distance[eligible], score[eligible]
 
 
@@ -193,7 +197,7 @@ def transient_navigation_failure(status, code, message='', cancel_reason=''):
     # Controller/planner TF_ERROR and newer navigator TF_ERROR values.
     if cancel_reason in ("map or map pose stale", "scan unavailable", "global costmap unavailable"):
         return True
-    if code == 208 or cancel_reason in ("repeated Collision Monitor stops", "goal timeout"):
+    if code == 208 or cancel_reason in ("repeated Collision Monitor stops", "goal timeout", "validated route invalidated by map update"):
         return False
     return (status == 5 or code in (102, 202, 9002)
             or any(word in text for word in (
@@ -207,6 +211,7 @@ def main():
     parser.add_argument("--profile", choices=("standard", "mini_demo"), default="standard")
     parser.add_argument("--footprint", help="Unpadded axle-relative rectangle from the active lattice costmap")
     parser.add_argument("--padding", type=float, default=0.)
+    parser.add_argument("--stop-zone", help="Exact configured velocity polygons for oriented preflight")
     args = parser.parse_args()
     mini = args.profile == "mini_demo"
     min_distance = .10 if mini else 0.0
@@ -216,6 +221,9 @@ def main():
     if not math.isfinite(args.radius) or not 0.03 <= args.radius <= 1.2:
         parser.error("Supply the planning footprint radius in meters")
     oriented = args.footprint is not None
+    stop_zone = json.loads(args.stop_zone) if args.stop_zone else None
+    if stop_zone and not oriented:
+        parser.error("StopZone preflight requires oriented mini_demo")
     if oriented:
         if not mini or not math.isfinite(args.padding) or args.padding < 0:
             parser.error("A rectangular preflight requires mini_demo and nonnegative padding")
@@ -234,9 +242,9 @@ def main():
     from geometry_msgs.msg import PoseStamped
     from lifecycle_msgs.msg import State
     from lifecycle_msgs.srv import GetState
-    from nav2_msgs.action import ComputePathToPose, NavigateToPose
+    from nav2_msgs.action import ComputePathToPose, NavigateToPose, FollowPath
     from nav2_msgs.msg import CollisionMonitorState, Costmap
-    from nav_msgs.msg import OccupancyGrid
+    from nav_msgs.msg import OccupancyGrid, Path as NavPath
     from rclpy.action import ActionClient
     from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
@@ -261,6 +269,14 @@ def main():
             self.home = None
             self.no_frontier_since = None
             self.home_requested = False
+            self.home_reason = None
+            self.exhausted_since = None
+            self.last_frontier_progress = None
+            self.map_revision = 0
+            self.route_poses = None
+            self.route_index = 0
+            self.route_revision = None
+            self.route_published_at = -math.inf
             self.returning_home = False
             self.home_attempts = 0
             self.mission_done = False
@@ -289,10 +305,12 @@ def main():
             self.navigate = ActionClient(self, NavigateToPose, "/navigate_to_pose")
             if oriented:
                 self.planner = ActionClient(self, ComputePathToPose, "/compute_path_to_pose")
+                self.follow = ActionClient(self, FollowPath, "/follow_path")
+                self.route_pub = self.create_publisher(NavPath, "/exploration/validated_path", display_qos)
                 self.map_grid = self.cost_grid = None
                 self.goal_search = self.confirmed = None
                 self.heading_options = []
-            self.lifecycle = self.create_client(GetState, "/bt_navigator/get_state")
+            self.lifecycle = self.create_client(GetState, "/controller_server/get_state" if oriented else "/bt_navigator/get_state")
             self.probe = self.future = self._goal_handle = self.goal = None
             self.phase = "idle"
             self.phase_since = self.next_goal = 0.0
@@ -336,7 +354,8 @@ def main():
                 self.cost_revision += 1
                 self.reach_cache = None
                 if oriented:
-                    self.cost_grid = FootprintGrid(grid < 254, geometry)
+                    self.cost_grid = FootprintGrid(grid < 254, geometry, raw=grid)
+                    self.cost_obstacles = FootprintGrid(grid != 254, geometry, raw=grid, outside_free=True)
 
         def on_map(self, msg):
             w, h, res = msg.info.width, msg.info.height, msg.info.resolution
@@ -354,8 +373,13 @@ def main():
             self.map_received = received
             if geometry != self.geometry or not np.array_equal(grid, self.grid):
                 self.geometry, self.grid, self.mask = geometry, grid, None
+                self.map_revision += 1
                 if oriented:
-                    self.map_grid = FootprintGrid(grid == 0, geometry)
+                    # The global costmap must certify every touched cell as observed
+                    # and nonlethal. SLAM remains an independent occupied-cell and
+                    # boundary veto; a ray-cleared costmap cell may fill a SLAM hole.
+                    self.map_grid = FootprintGrid(grid <= 0, geometry, raw=grid)
+                    self.map_obstacles = FootprintGrid(grid <= 0, geometry, raw=grid, outside_free=True)
 
         def received_time(self, msg, limit):
             now = time.monotonic()
@@ -372,7 +396,7 @@ def main():
                 self.status_pub.publish(String(data=message))
 
         def nav_ready(self):
-            if not (self.navigate.server_is_ready() and self.lifecycle.service_is_ready()):
+            if not ((self.follow if oriented else self.navigate).server_is_ready() and self.lifecycle.service_is_ready()):
                 return False
             if time.monotonic() - self.last_ready < 2.0:
                 return True
@@ -419,14 +443,14 @@ def main():
                     return
             sample = neighborhood(self.grid, self.geometry, gx, gy, exclusion_radius)
             self.failed_regions.append((gx,gy,*self.dispatch_position,sample,1))
-            self.rejected.append((gx, gy, now + RETRY_AFTER_S))
+            self.rejected.append((gx, gy, now + (MINI_RETRY_S if oriented else RETRY_AFTER_S)))
 
         def candidates(self):
             if self.mask is None:
                 if oriented:
                     # A disk contained inside the rectangle is a cheap necessary test only.
                     band = frontier_band(self.grid, self.geometry[0], args.radius, frontier_size)
-                    self.mask = band & footprint_clear(self.grid == 0, math.floor(min(extents)/self.geometry[0]))
+                    self.mask = band & footprint_clear(self.grid <= 0, math.floor(min(extents)/self.geometry[0]))
                 else:
                     self.mask = approach_mask(self.grid, self.geometry[0], args.radius, extra, frontier_size)
             return self.mask
@@ -503,6 +527,8 @@ def main():
                 return
 
             if self.home_attempts >= 3:
+                if oriented:
+                    self.mission_done = True
                 self.note(
                     "Return home failed after 3 attempts; parked"
                 )
@@ -526,6 +552,13 @@ def main():
             )
 
             if oriented:
+                live = self.live_pose()
+                if live is not None:
+                    q = live.transform.rotation
+                    yaw = math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z))
+                    if math.dist((x,y),self.home[:2]) <= .05 and abs(angle_delta(yaw,self.home[2])) <= .10:
+                        self.finish(now, "Already at base", reached=True)
+                        return
                 if not pose_fits(self.home, extents, (self.map_grid, self.cost_grid)):
                     self.get_logger().warn("The padded home footprint is obstructed at its recorded heading")
                     self.finish(now, "Home footprint obstructed")
@@ -535,6 +568,25 @@ def main():
                 self.send_navigation(now)
 
         def send_navigation(self, now):
+            if oriented:
+                # Do not submit a pose to a second planner. Follow precisely the
+                # accepted path; map changes trigger cancellation before replanning.
+                request = FollowPath.Goal()
+                request.path = self.accepted_path
+                request.controller_id = "HomeFollowPath" if self.returning_home else "FollowPath"
+                request.goal_checker_id = "home_goal_checker" if self.returning_home else "explore_goal_checker"
+                request.progress_checker_id = "progress_checker"
+                self.route_pub.publish(request.path)
+                self.route_published_at = now
+                message = "Following validated home route" if self.returning_home else "Following validated frontier route"
+                self.get_logger().info(message)
+                self.status_pub.publish(String(data=message))
+                self.goal_pub.publish(self.pose())
+                self._cancel_reason = ""
+                self.stop_window.start_goal(now)
+                self.future = self.follow.send_goal_async(request)
+                self.phase, self.phase_since = "nav_handle", now
+                return
             tree = Path(__file__).with_name("home_nav.xml" if self.returning_home else "exploration_nav.xml")
             if not tree.is_file():
                 raise RuntimeError(f"Missing navigation behavior tree: {tree}")
@@ -553,6 +605,8 @@ def main():
             if oriented:
                 self.confirmed = self.goal_search = None
                 self.heading_options.clear()
+                self.route_poses = None
+                self.route_pub.publish(NavPath())
             # Infrastructure failures and cancellations do not imply blocked space.
             if not reached and not retry:
                 if self.returning_home:
@@ -575,6 +629,8 @@ def main():
                 if reached:
                     self.mission_done = True
                     message = "Returned to starting position and orientation; parked"
+                    if oriented and self.home_reason:
+                        message += "; " + self.home_reason
                 else:
                     message = (
                         "Return home unsuccessful; retrying in 10 seconds"
@@ -582,11 +638,18 @@ def main():
                         else "Return home failed after 3 attempts; parked"
                     )
 
+                if not reached and self.home_attempts >= 3 and oriented:
+                    self.mission_done = True
+                    message = "Return home failed after 3 attempts; stopped away from base"
                 self.next_goal = now + 10.0
                 self.idle_message = None
                 self.note(message)
                 return
             if reached:
+                if oriented:
+                    self.exhausted_since = None
+                    self.last_frontier_progress = now
+                    self.no_frontier_since = None
                 self.excluded.append((*self.goal[:2], now + RETRY_AFTER_S))
             elif retry:
                 self.record_failure(now)
@@ -628,6 +691,7 @@ def main():
             yaw = math.atan2(2*(q.w*q.z + q.x*q.y), 1 - 2*(q.y*q.y + q.z*q.z))
             if self.home is None:
                 self.home = (pos.x, pos.y, yaw)
+                self.last_frontier_progress = now
                 self.get_logger().info(
                     f"Saved starting pose: x={pos.x:.2f}, "
                     f"y={pos.y:.2f}, yaw={math.degrees(yaw):.1f} deg"
@@ -639,7 +703,16 @@ def main():
                 if reason:
                     self.note(reason)
                     return
-                if self.home_requested:
+                exhausted = self.exhausted_since is not None and now-self.exhausted_since >= MINI_EXHAUSTED_S
+                no_progress = self.last_frontier_progress is not None and now-self.last_frontier_progress >= MINI_NO_PROGRESS_S
+                if self.home_requested or exhausted or no_progress:
+                    if not self.home_requested:
+                        boundary = large_frontiers((self.grid == 0) & adjacent(self.grid < 0, outside=True),
+                                                   max(3, math.ceil(frontier_size/self.geometry[0])))
+                        self.home_reason = ("Exploration incomplete: remaining frontiers not reached" if boundary.any()
+                                            else "No qualifying map frontiers remain; coverage not guaranteed")
+                        self.note(self.home_reason + "; returning home")
+                    self.home_requested = True
                     self.start_home(now, pos.x, pos.y)
                 else:
                     self.find_lattice_goal(now, start)
@@ -711,8 +784,8 @@ def main():
             if not all(math.isclose(grid.res, LATTICE_RESOLUTION, abs_tol=1e-7)
                        for grid in (self.map_grid, self.cost_grid)):
                 return "Lattice requires 0.02 m cells in both the map and global costmap"
-            if not self.planner.server_is_ready():
-                return "Waiting for /compute_path_to_pose"
+            if not self.planner.server_is_ready() or not self.follow.server_is_ready():
+                return "Waiting for /compute_path_to_pose and /follow_path"
             if not pose_fits(start, extents, (self.map_grid, self.cost_grid)):
                 return "Start footprint intersects occupied, unknown or out-of-map space"
             return None
@@ -728,8 +801,9 @@ def main():
                     or math.dist(start[:2], self.search_start[:2]) > .05
                     or abs(angle_delta(yaw, self.search_start[2])) > .15):
                 xs, ys, _, distances, scores = scored_goals(
-                    mask, self.geometry, x, y, excluded, exclusion_radius, yaw, min_distance)
-                order = np.lexsort((scores, distances < 1.5))
+                    mask, self.geometry, x, y, excluded, exclusion_radius, yaw, min_distance,
+                    preferred_distance=.45)
+                order = np.argsort(scores, kind="stable")
                 self.goal_search = iter(zip(xs[order], ys[order]))
                 self.search_start, self.search_geometry = start, geometry_key
             # Yield to scan, costmap and TF subscriptions between small selection batches.
@@ -738,17 +812,15 @@ def main():
                     point = next(self.goal_search, None)
                     if point is None:
                         self.goal_search = None
-                        if any(until > now for _, _, until in self.rejected):
-                            self.no_frontier_since = None
-                            self.next_goal = now + 1.
-                            self.note("Waiting for the next frontier retry window")
-                        else:
-                            self.no_frontier(now, x, y)
+                        if self.exhausted_since is None:
+                            self.exhausted_since = now
+                        self.next_goal = now + 1.
+                        self.note("No eligible frontier; retrying briefly before return home")
                         return
                     gx, gy = map(float, point)
                     if not mask[grid_cell(gx, gy, self.geometry)]:
                         continue
-                    self.heading_options = fitting_headings(gx, gy, start, headings, extents, grids)
+                    self.heading_options = fitting_headings(gx, gy, start, headings, extents, grids, ORIENTED_GOAL_MARGIN)
                 while self.heading_options:
                     candidate = self.heading_options.pop(0)
                     cell = grid_cell(*candidate[:2], self.geometry)
@@ -758,7 +830,10 @@ def main():
                         continue
                     if any(math.dist(candidate[:2], p) < exclusion_radius for p in excluded):
                         continue
-                    if not pose_fits(candidate, extents, grids):
+                    cr, cc = grid_cell(*candidate[:2], self.cost_geometry)
+                    if not (0 <= cr < self.costs.shape[0] and 0 <= cc < self.costs.shape[1] and self.costs[cr,cc] < 253):
+                        continue
+                    if not pose_fits(candidate, extents, grids, ORIENTED_GOAL_MARGIN):
                         continue
                     self.goal = candidate
                     self.dispatch_position = start[:2]
@@ -848,14 +923,28 @@ def main():
                 else:
                     self.abandon_plan(now, message)
                 return
-            poses = plan_poses(reply.result.path, start, self.goal, .05 + LATTICE_RESOLUTION)
+            poses = plan_poses(reply.result.path, start, self.goal, ORIENTED_GOAL_TOLERANCE + LATTICE_RESOLUTION)
             if not poses:
                 self.abandon_plan(now, "Planner returned an empty, stale or inconsistent map path")
                 return
-            if not swept_path_fits(poses, extents, (self.map_grid, self.cost_grid)):
-                self.decline_heading(now, "Lattice path sweeps into occupied, unknown or out-of-map space")
+            problem = swept_path_problem(poses, extents, (self.map_grid, self.cost_grid))
+            if problem:
+                self.decline_heading(now, f"Lattice path blocked: {problem}")
                 return
-            if not self.fresh_scan() or self.live_pose() is None or not self.navigate.server_is_ready():
+            if stop_zone:
+                problem = stopping_path_problem(poses[1:], stop_zone, (self.map_obstacles, self.cost_obstacles))
+                if problem:
+                    self.decline_heading(now, f"Lattice path blocked: {problem}")
+                    return
+            # A tolerance endpoint is still subject to the same approach clearance.
+            if not self.returning_home and not pose_fits(poses[-1], extents, (self.map_grid, self.cost_grid), ORIENTED_GOAL_MARGIN):
+                self.decline_heading(now, "Planner endpoint lacks approach clearance")
+                return
+            if self.returning_home and (math.dist(poses[-1][:2], self.home[:2]) > .06 or
+                                        abs(angle_delta(poses[-1][2], self.home[2])) > .10):
+                self.decline_heading(now, "Planner endpoint does not satisfy home pose")
+                return
+            if not self.fresh_scan() or self.live_pose() is None or not self.follow.server_is_ready():
                 self.abandon_plan(now, "Navigation, scan or transform unavailable after checking the path")
                 return
             if not self.returning_home:
@@ -865,7 +954,10 @@ def main():
                     self.abandon_plan(now, "Frontier changed during lattice preflight")
                     return
                 self.confirmed = self.goal
-            self.get_logger().info(f"Lattice preflight passed ({len(poses)-2} planner poses)")
+            self.get_logger().info(f"Lattice preflight passed ({len(poses)-1} planner poses)")
+            self.accepted_path = reply.result.path
+            self.route_poses, self.route_index = poses, 0
+            self.route_revision = (self.map_revision, self.cost_revision)
             self.send_navigation(now)
 
         def advance(self, now, fresh_map):
@@ -887,6 +979,28 @@ def main():
                             reason = "repeated Collision Monitor stops"
                         elif now-self.phase_since > self.goal_budget_s:
                             reason = "goal timeout"
+                        if not reason and oriented:
+                            tf = self.live_pose()
+                            if tf is None:
+                                reason = "map or map pose stale"
+                            else:
+                                p, q = tf.transform.translation, tf.transform.rotation
+                                start = (p.x, p.y, math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z)))
+                                self.route_index, remaining = remaining_path(self.route_poses, start, self.route_index, extents)
+                                if now-self.route_published_at >= 2.0:
+                                    display_path = deepcopy(self.accepted_path)
+                                    display_path.header.stamp = self.get_clock().now().to_msg()
+                                    self.route_pub.publish(display_path)
+                                    self.route_published_at = now
+                                revision = (self.map_revision, self.cost_revision)
+                                if revision != self.route_revision:
+                                    self.route_revision = revision
+                                    problem = swept_path_problem(remaining, extents, (self.map_grid, self.cost_grid))
+                                    if not problem and stop_zone:
+                                        problem = stopping_path_problem(remaining[1:], stop_zone, (self.map_obstacles, self.cost_obstacles))
+                                    if problem:
+                                        self.get_logger().info(f"Updated map invalidated route: {problem}")
+                                        reason = "validated route invalidated by map update"
                         if reason:
                             self.get_logger().warn(f"Canceling goal: {reason}")
                             self._cancel_reason = reason
@@ -914,6 +1028,14 @@ def main():
                     reply.status, code, detail, getattr(self, '_cancel_reason', '')))
                 if oriented and code in (201, 202, 203, 204, 205, 207):
                     transient = True
+                if reached and oriented and self.returning_home:
+                    tf = self.live_pose()
+                    if tf is None:
+                        reached, transient = False, True
+                    else:
+                        p, q = tf.transform.translation, tf.transform.rotation
+                        yaw = math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
+                        reached = math.dist((p.x,p.y), self.home[:2]) <= .10 and abs(angle_delta(yaw,self.home[2])) <= .12
                 if reached:
                     message = "Reached frontier approach"
                 elif transient:
