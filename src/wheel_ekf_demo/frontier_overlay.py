@@ -13,7 +13,7 @@ def display_groups(approaches, connected, boundary, geometry, x, y,
         return ox+c*u-s*v, oy+s*u+c*v
     rows, cols = np.nonzero(connected)
     xs, ys = coordinates(rows, cols)
-    near = np.hypot(xs-x, ys-y) < .50
+    near = np.zeros(len(xs), dtype=bool)
     blocked = np.zeros(len(xs), dtype=bool)
     allowed = ~near
     for ex, ey in excluded:
