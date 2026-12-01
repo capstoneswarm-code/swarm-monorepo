@@ -103,6 +103,7 @@ def grid_cell(x, y, geometry):
 
 def choose_goal(mask, geometry, robot_x, robot_y, excluded, exclusion_radius,
                 robot_yaw=0.0):
+    excluded = ()  # Exclusions disabled
     rows, cols = np.nonzero(mask)
     if not len(rows):
         return None
@@ -452,9 +453,9 @@ def main():
                 self.note(message)
                 return
             if reached:
-                self.excluded.append((*self.goal[:2], now + 120.0))
+                pass  # No frontier exclusion
             elif retry:
-                self.rejected.append((*self.goal[:2], now + RETRY_AFTER_S))
+                pass  # No frontier exclusion
             self.get_logger().info(message)
             self.status_pub.publish(String(data=message))
             self.future = self._goal_handle = self.goal = None
@@ -609,7 +610,7 @@ def main():
                 else:
                     message = (
                         f"Navigation failed (status={reply.status}, error={code}): "
-                        f"{detail or 'unspecified failure'}; goal excluded for 60 s")
+                        f"{detail or 'unspecified failure'}; no frontier excluded")
                 self.finish(now, message, reached=reached, retry=not transient)
 
     rclpy.init(args=[])

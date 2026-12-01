@@ -6,6 +6,7 @@ LIMIT_PER_GROUP = 1500
 
 def display_groups(approaches, connected, boundary, geometry, x, y,
                    excluded, exclusion_radius):
+    excluded = ()  # Exclusions disabled
     res, ox, oy, yaw = geometry
     c, s = math.cos(yaw), math.sin(yaw)
     def coordinates(rows, cols):

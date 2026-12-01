@@ -30,7 +30,7 @@ h2{font-size:14px;margin:0 0 10px}p{line-height:1.5;margin:9px 0}.muted,small{co
 <div id="message" role="status">Wheel: zoom · drag: pan · measuring or inspecting freezes a consistent snapshot.</div>
 <main><div id="stage"><canvas id="map" aria-label="Interactive map"></canvas></div><aside>
 <h2>Robot and navigation clearance</h2><p class="muted">Blue disk: measured physical robot radius (--radius). Yellow dashed ring: local navigation footprint. Magenta dashed ring: global navigation footprint. Rings use Nav2’s published padded footprints; for polygon footprints they show the enclosing radius. They do not represent the softer inflation cost gradient.</p>
-<h2>Frontier candidates</h2><p class="muted">Teal: frontier boundary. Green: eligible approach cells. Amber: temporarily excluded. Gray: approaches disconnected in the global costmap. Orange ring/×: chosen navigation target. Dense sets are sampled for display; counts include all candidates.</p>
+<h2>Frontier candidates</h2><p class="muted">Teal: frontier boundary. Green: eligible approach cells. Reached and failed goals are not excluded. Gray: approaches disconnected in the global costmap. Orange ring/×: chosen navigation target. Dense sets are sampled for display; counts include all candidates.</p>
 <h2>Distance</h2><div id="measurement" class="muted">Choose “Measure distance”, then click two points. Straight-line distance in metres.</div>
 <h2 style="margin-top:20px">Connected area</h2><div id="region" class="muted">Choose a category, then click its region. Four-neighbour connectivity.</div>
 <h2 style="margin-top:20px">Map totals</h2><table id="totals"></table>
