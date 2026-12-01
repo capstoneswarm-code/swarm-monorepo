@@ -29,8 +29,8 @@ h2{font-size:14px;margin:0 0 10px}p{line-height:1.5;margin:9px 0}.muted,small{co
 </div>
 <div id="message" role="status">Wheel: zoom · drag: pan · measuring or inspecting freezes a consistent snapshot.</div>
 <main><div id="stage"><canvas id="map" aria-label="Interactive map"></canvas></div><aside>
-<h2>Robot and navigation clearance</h2><p class="muted">Blue disk: measured physical robot radius (--radius). Yellow dashed ring: local navigation footprint. Magenta dashed ring: global navigation footprint. Rings use Nav2’s published padded footprints; for polygon footprints they show the enclosing radius. They do not represent the softer inflation cost gradient.</p>
-<h2>Frontier candidates</h2><p class="muted">Teal: frontier boundary. Green: eligible approach cells. Reached and failed goals are not excluded. Gray: approaches disconnected in the global costmap. Orange ring/×: chosen navigation target. Dense sets are sampled for display; counts include all candidates.</p>
+<h2>Robot and navigation clearance</h2><p class="muted">The blue body shows the chassis and its enclosing disk. Yellow and magenta trace the published padded local and global footprints at the displayed heading. Faint rings show their enclosing radii. The red dotted outline shows the current Collision Monitor StopZone.</p>
+<h2>Frontier candidates</h2><p class="muted">Teal marks the frontier. In lattice mode, green cells await a path check, a purple ring marks the goal being checked and a cyan ring marks a planner-confirmed frontier. In NavFn mode, green cells passed the connectivity check and gray cells are disconnected. Amber cells are filtered by distance or cooldown. The orange target marks an active navigation goal.</p>
 <h2>Distance</h2><div id="measurement" class="muted">Choose “Measure distance”, then click two points. Straight-line distance in metres.</div>
 <h2 style="margin-top:20px">Connected area</h2><div id="region" class="muted">Choose a category, then click its region. Four-neighbour connectivity.</div>
 <h2 style="margin-top:20px">Map totals</h2><table id="totals"></table>
@@ -105,19 +105,35 @@ function regionAt(col,row,kind){const w=meta.width,h=meta.height,start=row*w+col
 function highlight(region){const c=document.createElement('canvas');c.width=meta.width;c.height=meta.height;const g=c.getContext('2d'),d=g.createImageData(c.width,c.height);
  for(let i=0;i<region.mask.length;i++)if(region.mask[i]){const x=i%meta.width,y=meta.height-1-Math.floor(i/meta.width),j=4*(y*meta.width+x);d.data[j]=255;d.data[j+1]=190;d.data[j+2]=50;d.data[j+3]=120;}
  g.putImageData(d,0,0);return c;}
+function traceBodyPolygon(points){
+ const {x,y,yaw}=state.pose,c=Math.cos(yaw),s=Math.sin(yaw);
+ ctx.beginPath();
+ points.forEach(([u,v],i)=>{const p=worldToPixel(x+c*u-s*v,y+s*u+c*v);
+  if(i===0)ctx.moveTo(...p);else ctx.lineTo(...p);});
+ ctx.closePath();
+}
 function drawClearance(){
  const info=$('clearance-info');
  if(!state.pose){info.textContent='Clearance: waiting for robot pose';return;}
  const body=state.radius;
  const local=state.clearance?.local?.radius,global=state.clearance?.global?.radius;
- const describe=(name,r)=>Number.isFinite(r)?`${name} R ${r.toFixed(3)} m (${Math.max(0,r-body).toFixed(3)} m beyond body)`:`${name}: waiting`;
- info.textContent=`Body R ${body.toFixed(3)} m · ${describe('Local',local)} · ${describe('Global',global)}`;
+ const describe=(name,r)=>Number.isFinite(r)?`${name} R ${r.toFixed(3)} m ${Number.isFinite(body)?`(+${Math.max(0,r-body).toFixed(3)} m)`:''}`:`${name}: waiting`;
+ info.textContent=`Body R ${Number.isFinite(body)?body.toFixed(3)+' m':'unconfigured'} · ${describe('Local',local)} · ${describe('Global',global)}`;
+ const zone=state.stop_zone;
+ info.textContent+=Array.isArray(zone)?' · StopZone published':' · StopZone unavailable';
  if(!$('nav-clearance').checked)return;
  const a=worldToPixel(state.pose.x,state.pose.y);
  ctx.save();ctx.lineWidth=2/view.scale;
- for(const [r,color,dash] of [[global,'#da42b3',[8/view.scale,4/view.scale]],[local,'#d4ad00',[3/view.scale,3/view.scale]]]){
+ for(const [shape,color,dash] of [[state.clearance?.global,'#da42b3',[8/view.scale,4/view.scale]],[state.clearance?.local,'#d4ad00',[3/view.scale,5/view.scale]]]){
+  const r=shape?.radius;
   if(!Number.isFinite(r)||r<=0)continue;
-  ctx.setLineDash(dash);ctx.strokeStyle=color;ctx.beginPath();ctx.arc(...a,r/meta.resolution,0,2*Math.PI);ctx.stroke();
+  ctx.setLineDash(dash);ctx.strokeStyle=color;ctx.globalAlpha=shape.vertices?.length>=3 ? 0.35 : 1;
+  ctx.beginPath();ctx.arc(...a,r/meta.resolution,0,2*Math.PI);ctx.stroke();ctx.globalAlpha=1;
+  if(shape.vertices?.length>=3){traceBodyPolygon(shape.vertices);ctx.stroke();}
+ }
+ if(Array.isArray(zone)&&zone.length>=3){
+  ctx.setLineDash([2/view.scale,3/view.scale]);ctx.strokeStyle='#cf2939';
+  traceBodyPolygon(zone);ctx.stroke();
  }
  ctx.restore();
 }
@@ -127,11 +143,20 @@ function drawFrontiers(){
  const data=state.frontiers;
  if(!data?.groups){info.textContent='Waiting for frontier candidates';return;}
  const groups=data.groups;
- info.textContent=`${groups.eligible.count} eligible · ${groups.filtered.count} temporarily excluded · ${groups.unreachable.count} unreachable`;
+ const lattice=data.schema===2;
+ info.textContent=lattice
+  ? `${groups.candidate.count} candidates · ${groups.checking.count} checking · ${groups.confirmed.count} planner-confirmed · ${groups.filtered.count} filtered`
+  : `${groups.eligible.count} eligible · ${groups.filtered.count} filtered · ${groups.unreachable.count} unreachable`;
  ctx.save();
- for(const [name,color] of [['boundary','#00b8c9'],['unreachable','#697482'],['filtered','#d88913'],['eligible','#13994e']]){
+ for(const [name,color] of [['boundary','#00b8c9'],['unreachable','#697482'],['filtered','#d88913'],['eligible','#13994e'],['candidate','#13994e']]){
+  if(!groups[name])continue;
   ctx.fillStyle=color;const radius=(name==='boundary'?1.1:2)/view.scale;
   for(const p of groups[name].points){const a=worldToPixel(...p);ctx.fillRect(a[0]-radius,a[1]-radius,2*radius,2*radius);}
+ }
+ if(lattice)for(const [name,color] of [['checking','#824bc2'],['confirmed','#007799']]){
+  for(const p of groups[name].points){const a=worldToPixel(...p);
+   ctx.beginPath();ctx.arc(...a,8/view.scale,0,2*Math.PI);
+   ctx.strokeStyle=color;ctx.lineWidth=3/view.scale;ctx.stroke();}
  }
  if(state.goal&&state.status==='Navigating'){
   const a=worldToPixel(state.goal.x,state.goal.y);
@@ -165,9 +190,11 @@ function draw(){const d=window.devicePixelRatio||1,r=canvas.getBoundingClientRec
  if(paused&&$('scan').checked&&snapshot?.scan){ctx.fillStyle='#00e0be';const radius=1.4/view.scale;
  for(const p of snapshot.scan.points){const a=worldToPixel(...p);ctx.fillRect(a[0]-radius/2,a[1]-radius/2,radius,radius);}}
  if(state.goal&&state.status==='Navigating'){const a=worldToPixel(state.goal.x,state.goal.y),s=7/view.scale;ctx.beginPath();ctx.moveTo(a[0]-s,a[1]-s);ctx.lineTo(a[0]+s,a[1]+s);ctx.moveTo(a[0]-s,a[1]+s);ctx.lineTo(a[0]+s,a[1]-s);ctx.strokeStyle='#ff9800';ctx.lineWidth=2/view.scale;ctx.stroke();}
+ if(state.pose){const p=state.pose,a=worldToPixel(p.x,p.y),radius=Number.isFinite(state.radius)?state.radius/meta.resolution:0,angle=p.yaw-meta.yaw;
+ ctx.beginPath();ctx.arc(...a,radius,0,Math.PI*2);ctx.fillStyle=state.body?'#168de229':'#168de2';ctx.fill();ctx.lineWidth=line;ctx.strokeStyle='#073957';ctx.stroke();
+ if(state.body?.length>=3){traceBodyPolygon(state.body);ctx.fillStyle='#168de2';ctx.fill();ctx.stroke();}
+ ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(a[0]+Math.max(2*radius,6/view.scale)*Math.cos(angle),a[1]-Math.max(2*radius,6/view.scale)*Math.sin(angle));ctx.stroke();}
  drawClearance();
- if(state.pose){const p=state.pose,a=worldToPixel(p.x,p.y),radius=(state.radius||.14)/meta.resolution,angle=p.yaw-meta.yaw;
- ctx.beginPath();ctx.arc(...a,radius,0,Math.PI*2);ctx.fillStyle='#168de2';ctx.fill();ctx.lineWidth=line;ctx.strokeStyle='#073957';ctx.stroke();ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(a[0]+2*radius*Math.cos(angle),a[1]-2*radius*Math.sin(angle));ctx.stroke();}
  if(endpoints.length){const points=endpoints.map(p=>worldToPixel(...p));ctx.strokeStyle='#e4358d';ctx.fillStyle='#ff62af';ctx.lineWidth=2/view.scale;
  if(points.length===2){ctx.beginPath();ctx.moveTo(...points[0]);ctx.lineTo(...points[1]);ctx.stroke();}
  for(const a of points){ctx.beginPath();ctx.arc(...a,4/view.scale,0,Math.PI*2);ctx.fill();}}

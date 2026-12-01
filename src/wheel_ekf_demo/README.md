@@ -1,14 +1,6 @@
-### To run demo:
-For swarm1:
-```bash
-source /opt/ros/kilted/setup.bash && ROS_DOMAIN_ID=79
-bash src/wheel_ekf_demo/start_nav2.sh robot_radius:=0.14   hardware_config:="$PWD/src/wheel_ekf_demo/hardware.yaml"
-```
-For swarm2:
-```bash
-source /opt/ros/kilted/setup.bash && ROS_DOMAIN_ID=78
-bash src/wheel_ekf_demo/start_nav2.sh robot_radius:=0.14   hardware_config:="$PWD/src/wheel_ekf_demo/hardware.yaml"
-```
+# SWARM wheel EKF demo
+
+See [NAV2.md](NAV2.md) for measured chassis setup and the standard and mini_demo launch commands on both robots.
 
 ### Visualization:
 

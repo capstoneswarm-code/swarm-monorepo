@@ -1,6 +1,5 @@
 """Launch the single physical robot in live-SLAM exploration mode."""
 
-import math
 import os
 from pathlib import Path
 import sys
@@ -22,26 +21,15 @@ from launch_ros.actions import Node
 
 FOLDER = Path(__file__).resolve().parent
 
+sys.path.insert(0, str(FOLDER))
+from navigation_profile import configure
+
 ROBOT_DOMAIN_ID = str({
     "swarm1": 79,
     "swarm2": 78,
 }[socket.gethostname().split(".", 1)[0]])
 
 os.environ["ROS_DOMAIN_ID"] = ROBOT_DOMAIN_ID
-
-
-def configured_params(defaults, radius):
-    config = yaml.safe_load(defaults.read_text())
-    for name in ("local_costmap", "global_costmap"):
-        params = config[name][name]["ros__parameters"]
-        clearance = radius + 0.04 if name == "global_costmap" else radius
-        params["robot_radius"] = clearance
-        if name == "global_costmap":
-            params["obstacle_layer"]["footprint_clearing_enabled"] = False
-        params["footprint_padding"] = 0.01
-        params["inflation_layer"]["inflation_radius"] = clearance + 0.10
-    config["collision_monitor"]["ros__parameters"]["StopZone"]["radius"] = radius + 0.07
-    return config
 
 
 def bringup(context):
@@ -52,11 +40,13 @@ def bringup(context):
     if robot not in ("swarm1", "swarm2"):
         raise RuntimeError(f"Unknown robot hostname: {robot!r}")
 
-    radius = float(arg("robot_radius"))
-    if not math.isfinite(radius) or not 0.03 <= radius <= 1.0:
-        raise ValueError(
-            "Use a measured footprint radius in meters between 0.03 and 1.0"
-        )
+    profile = arg("profile")
+    switch = arg("orientation_aware").strip().lower()
+    if switch not in ("true", "false"):
+        raise ValueError("Use orientation_aware:=true or orientation_aware:=false")
+    oriented = switch == "true"
+    radius = float(arg("robot_radius")) if arg("robot_radius") else None
+    chassis = Path(arg("chassis_config")).expanduser() if arg("chassis_config") else None
 
     hardware = Path(arg("hardware_config")).expanduser().resolve()
     if not hardware.is_file():
@@ -70,7 +60,16 @@ def bringup(context):
     if not config_path.is_file():
         raise RuntimeError(f"Missing navigation configuration: {config_path}")
 
-    config = configured_params(config_path, radius)
+    config, clearance = configure(config_path, profile, radius, chassis, oriented)
+    explorer_args = ["--radius", str(clearance), "--profile", profile]
+    if oriented:
+        from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
+        try:
+            get_package_share_directory("nav2_smac_planner")
+        except PackageNotFoundError as error:
+            raise RuntimeError("Smac is missing. Install ros-kilted-nav2-smac-planner on this Pi.") from error
+        global_map = config["global_costmap"]["global_costmap"]["ros__parameters"]
+        explorer_args += ["--footprint", global_map["footprint"], "--padding", str(global_map["footprint_padding"])]
 
     navigator = config["bt_navigator"]["ros__parameters"]
     for key in ("default_nav_to_pose_bt_xml", "default_nav_through_poses_bt_xml"):
@@ -94,7 +93,7 @@ def bringup(context):
     )
     explorer = ExecuteProcess(
         cmd=[sys.executable, "-u", str(FOLDER / "frontier_explorer.py"),
-             "--radius", str(radius + 0.04)],
+             *explorer_args],
         output="screen", name="frontier_explorer",
         condition=IfCondition(LaunchConfiguration("explore")),
     )
@@ -137,7 +136,11 @@ def bringup(context):
 
 def generate_launch_description():
     arguments = [
-        DeclareLaunchArgument("robot_radius", description="Measured footprint radius in meters"),
+        DeclareLaunchArgument("profile", default_value="standard"),
+        DeclareLaunchArgument("orientation_aware", default_value="false",
+                              description="Use the 2 cm differential-drive lattice in mini_demo"),
+        DeclareLaunchArgument("chassis_config", default_value=""),
+        DeclareLaunchArgument("robot_radius", default_value="", description="Measured footprint radius in meters"),
         DeclareLaunchArgument("explore", default_value="true",
                               description="Automatically send reachable frontier goals"),
         DeclareLaunchArgument("hardware_config", default_value=str(FOLDER / "hardware.yaml")),

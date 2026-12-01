@@ -35,7 +35,13 @@
             </Sequence>
             <AlwaysFailure />
             <Wait wait_duration="5.0" error_code_id="{wait_error_code}" error_msg="{wait_error_msg}" />
-            <BackUp backup_dist="0.30" backup_speed="0.15" error_code_id="{backup_error_code}" error_msg="{backup_error_msg}" />
+            <Sequence>
+              <Inverter>
+                <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}" />
+              </Inverter>
+              <WouldAControllerRecoveryHelp error_code="{follow_path_error_code}" />
+              <BackUp backup_dist="0.30" backup_speed="0.15" error_code_id="{backup_error_code}" error_msg="{backup_error_msg}" />
+            </Sequence>
           </RoundRobin>
         </ReactiveFallback>
       </Sequence>

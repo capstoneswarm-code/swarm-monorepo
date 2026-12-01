@@ -4,9 +4,16 @@ import numpy as np
 
 LIMIT_PER_GROUP = 1500
 
+def lattice_groups(groups, checking, confirmed):
+    """Separate untested centres and the two action states in the viewer payload."""
+    groups["candidate"] = groups.pop("eligible")
+    del groups["unreachable"]
+    for name, pose in (("checking", checking), ("confirmed", confirmed)):
+        points = [list(pose[:2])] if pose is not None else []
+        groups[name] = dict(count=len(points), points=points)
+
 def display_groups(approaches, connected, boundary, geometry, x, y,
-                   excluded, exclusion_radius):
-    excluded = ()  # Exclusions disabled
+                   excluded, exclusion_radius, min_distance=0.0):
     res, ox, oy, yaw = geometry
     c, s = math.cos(yaw), math.sin(yaw)
     def coordinates(rows, cols):
@@ -14,7 +21,7 @@ def display_groups(approaches, connected, boundary, geometry, x, y,
         return ox+c*u-s*v, oy+s*u+c*v
     rows, cols = np.nonzero(connected)
     xs, ys = coordinates(rows, cols)
-    near = np.zeros(len(xs), dtype=bool)
+    near = np.hypot(xs-x, ys-y) < min_distance
     blocked = np.zeros(len(xs), dtype=bool)
     allowed = ~near
     for ex, ey in excluded:

@@ -14,7 +14,7 @@ import os
 import socket
 from urllib.parse import parse_qs, urlsplit
 
-from clearance_overlay import footprint_radius
+from clearance_overlay import footprint_geometry
 from map_analysis import snapshot_payload, export_zip, validate_map, MAX_CELLS, scan_points
 import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -45,11 +45,15 @@ def png_grid(grid):
 
 
 class Shared:
-    def __init__(self, radius):
+    def __init__(self, radius, body=None):
         self.lock = Lock()
         self.radius, self.version = radius, 0
+        self.body = body
         self.pose = self.goal = self.map_json = None
         self.status = ''
+        self.invalid_source = False
+        self.stop_zone = None
+        self.stop_zone_until = -math.inf
         self.clearance = {}
         self.frontiers = None
         self.frontiers_received = -math.inf
@@ -62,13 +66,14 @@ class Shared:
         self.export_lock = Lock()
 
     def state_unlocked(self):
-        return json.dumps(dict(version=self.version, radius=self.radius,
+        return json.dumps(dict(version=self.version, radius=self.radius, body=self.body,
             pose=self.pose, goal=self.goal, status=self.status,
             run_id=self.run_id, viewer_id=self.viewer_id,
             navigation=(self.plan if time.monotonic()-self.plan_received < 15.0 else None),
             frontiers=(self.frontiers if time.monotonic()-self.frontiers_received < 6.0 else None),
-            clearance={k:{'radius':v['radius']} for k,v in self.clearance.items()
-                       if time.monotonic()-v['received'] < 5.0}), allow_nan=False).encode()
+            stop_zone=(self.stop_zone if not self.invalid_source and time.monotonic() < self.stop_zone_until else None),
+            clearance={k:v['geometry'] for k,v in self.clearance.items()
+                       if time.monotonic() < v['until']}), allow_nan=False).encode()
 
     def state(self):
         with self.lock:
@@ -147,19 +152,23 @@ def validate_frontiers(text, after_ns, now_ns):
     if len(text) > 1_000_000:
         raise ValueError('Frontier display payload too large')
     payload = json.loads(text)
-    if not isinstance(payload, dict) or payload.get('frame') != 'map' or payload.get('schema') != 1:
+    if not isinstance(payload, dict) or payload.get('frame') != 'map' or payload.get('schema') not in (1, 2):
         raise ValueError('Invalid frontier frame or schema')
     stamp = payload['stamp_ns']
     if type(stamp) is not int or stamp < after_ns or not -.5e9 <= now_ns-stamp <= 6e9:
         raise ValueError('Stale frontier display')
     total = 0
-    for name in ('boundary', 'eligible', 'filtered', 'unreachable'):
+    names = (('boundary', 'eligible', 'filtered', 'unreachable') if payload['schema'] == 1 else
+             ('boundary', 'candidate', 'filtered', 'checking', 'confirmed'))
+    for name in names:
         group = payload['groups'][name]
         if type(group['count']) is not int or group['count'] < 0:
             raise ValueError('Invalid frontier count')
         points = group['points']
         if not isinstance(points, list) or len(points) > 1500 or group['count'] < len(points):
             raise ValueError('Invalid frontier points')
+        if name in ('checking', 'confirmed') and (group['count'] != len(points) or len(points) > 1):
+            raise ValueError('Invalid planner marker')
         for p in points:
             if (not isinstance(p, list) or len(p) != 2
                     or not all(type(v) in (int, float) and math.isfinite(v) for v in p)):
@@ -205,7 +214,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--plan-topic', default='/plan', help='Nav2 nav_msgs/Path topic')
-    parser.add_argument('--radius', type=float, default=0.14, help='Actual chassis radius, m; display only')
+    parser.add_argument('--radius', type=float, help='Measured enclosing radius in meters for the blue disk')
+    parser.add_argument('--chassis-config', type=Path, help='Use the chassis measurements supplied to navigation')
     parser.add_argument('--domain-id', type=int, default=None, help='Default: ROS_DOMAIN_ID, otherwise swarm1=79 / swarm2=78')
     args = parser.parse_args()
     if args.domain_id is not None:
@@ -214,10 +224,11 @@ def main():
         os.environ['ROS_DOMAIN_ID'] = str(args.domain_id)
     elif 'ROS_DOMAIN_ID' not in os.environ:
         os.environ['ROS_DOMAIN_ID'] = str({'swarm1': 79, 'swarm2': 78}.get(socket.gethostname().split('.')[0], 78))
-    if not 1024 <= args.port <= 65535 or not math.isfinite(args.radius) or args.radius <= 0:
+    if not 1024 <= args.port <= 65535 or (args.radius is not None and (not math.isfinite(args.radius) or args.radius <= 0)):
         parser.error('Use a valid port and positive radius')
     import rclpy
     from geometry_msgs.msg import PoseStamped, PolygonStamped
+    from nav2_msgs.msg import CollisionMonitorState
     from nav_msgs.msg import OccupancyGrid, Path as NavPath
     from std_msgs.msg import String
     from sensor_msgs.msg import LaserScan
@@ -228,7 +239,18 @@ def main():
     from rclpy.executors import ExternalShutdownException
     from tf2_ros import Buffer, TransformException, TransformListener
 
-    shared = Shared(args.radius)
+    body = None
+    if args.radius is None or args.chassis_config is not None:
+        import yaml
+        chassis = args.chassis_config or Path(__file__).with_name("swarm_chassis.yaml")
+        g = yaml.safe_load(chassis.expanduser().read_text())
+        front, rear, left, right = (float(g[k]) for k in ("front_m", "rear_m", "left_m", "right_m"))
+        if not all(math.isfinite(v) and v > 0 for v in (front, rear, left, right)):
+            parser.error("Invalid chassis dimensions")
+        body = [[front,left],[-rear,left],[-rear,-right],[front,-right]]
+        if args.radius is None:
+            args.radius = math.hypot(max(front, rear), max(left, right))
+    shared = Shared(args.radius, body)
 
     class Viewer(Node):
         def __init__(self):
@@ -257,6 +279,11 @@ def main():
             self.plan_timer = self.create_timer(0.5, self.render_plan)
             self.frontier_sub = self.create_subscription(
                 String, '/exploration/frontiers', self.on_frontiers, display_qos)
+            self.monitor_sub = self.create_subscription(
+                CollisionMonitorState, "/collision_monitor_state", self.on_monitor_state, 10)
+            self.stop_zone_sub = self.create_subscription(
+                PolygonStamped, "/collision_monitor/stop_zone", self.on_stop_zone,
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
             self.clearance_subs = [self.create_subscription(
                 PolygonStamped, f'/{name}_costmap/published_footprint',
                 lambda msg, name=name: self.on_clearance(msg, name),
@@ -283,6 +310,8 @@ def main():
                 shared.run_id = msg.data
                 shared.pose = shared.goal = shared.plan = shared.frontiers = None
                 shared.frontiers_received = -math.inf
+                shared.stop_zone = None
+                shared.invalid_source = False
                 shared.clearance.clear()
                 shared.plan_received = -math.inf
                 shared.status = 'New run: waiting for fresh pose'
@@ -322,6 +351,23 @@ def main():
                 with shared.lock:
                     shared.pose = None
 
+        def on_monitor_state(self, msg):
+            with shared.lock:
+                shared.invalid_source = msg.polygon_name == "invalid source"
+                if shared.invalid_source:
+                    shared.stop_zone = None
+
+        def on_stop_zone(self, msg):
+            stamp = Time.from_msg(msg.header.stamp).nanoseconds
+            age = (self.get_clock().now().nanoseconds - stamp) * 1e-9
+            points = [(p.x, p.y) for p in msg.polygon.points]
+            valid = (msg.header.frame_id == "base_link" and stamp >= self.pose_after_ns
+                     and 0 <= age < .5 and len(points) >= 3
+                     and all(math.isfinite(v) for point in points for v in point))
+            with shared.lock:
+                shared.stop_zone = points if valid else None
+                shared.stop_zone_until = time.monotonic() + .5 - age if valid else -math.inf
+
         def on_clearance(self, msg, name):
             stamp = msg.header.stamp.sec*10**9 + msg.header.stamp.nanosec
             now = self.get_clock().now().nanoseconds
@@ -335,10 +381,11 @@ def main():
                         'base_link', msg.header.frame_id, Time.from_msg(msg.header.stamp))
                     t, q = tf.transform.translation, tf.transform.rotation
                     translation, quaternion = (t.x,t.y,t.z), (q.x,q.y,q.z,q.w)
-                radius = footprint_radius(
+                geometry = footprint_geometry(
                     [(p.x,p.y,p.z) for p in msg.polygon.points], translation, quaternion)
                 with shared.lock:
-                    shared.clearance[name] = dict(radius=radius, received=time.monotonic())
+                    shared.clearance[name] = dict(geometry=geometry, until=time.monotonic() + 5.0
+                                                  - max(0., (now-stamp)*1e-9))
             except (ValueError, TransformException):
                 with shared.lock:
                     shared.clearance.pop(name, None)

@@ -1,0 +1,8 @@
+# Axle-relative enclosing dimensions confirmed for swarm1 and swarm2.
+front_m: 0.187325
+rear_m: 0.0762
+left_m: 0.0762
+right_m: 0.0762
+# Pending on-floor measurements at mini speed.
+stop_travel_m: null
+stop_time_s: null
