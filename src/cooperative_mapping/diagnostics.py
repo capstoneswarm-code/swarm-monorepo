@@ -2,8 +2,9 @@
 import math
 import time
 
-from geometry_msgs.msg import PolygonStamped, TwistStamped
+from geometry_msgs.msg import PolygonStamped, TwistStamped, Vector3Stamped
 from nav_msgs.msg import Odometry, Path
+from sensor_msgs.msg import Imu
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from std_msgs.msg import String
@@ -21,6 +22,7 @@ class Diagnostics:
         self.plan = None
         self.status = ""
         self.motion = {}
+        self.wheel_targets = None
         sensor = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         display = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         node.create_subscription(Path, "/plan", self.on_plan, sensor)
@@ -40,6 +42,9 @@ class Diagnostics:
                 lambda msg, name=name: self.on_motion(name, msg.twist.twist, msg.header), sensor)
         node.create_subscription(CollisionMonitorState, "/collision_monitor_state",
                                  self.on_collision, sensor)
+        node.create_subscription(Vector3Stamped, "/hardware_demo/wheel_targets",
+                                 self.on_wheel_targets, sensor)
+        node.create_subscription(Imu, "/hardware_demo/imu/data_raw", self.on_gyro, sensor)
         for name in ("local", "global"):
             node.create_subscription(PolygonStamped, f"/{name}_costmap/published_footprint",
                                      lambda msg, name=name: self.on_footprint(msg, name), sensor)
@@ -50,6 +55,16 @@ class Diagnostics:
         age = (self.node.get_clock().now().nanoseconds-Time.from_msg(header.stamp).nanoseconds)*1e-9
         if math.isfinite(v) and math.isfinite(w) and -0.1 <= age < 0.8:
             self.motion[name] = [round(v, 3), round(w, 3)], time.monotonic()+0.9
+
+    def on_wheel_targets(self, msg: Vector3Stamped) -> None:
+        v = msg.vector
+        if all(math.isfinite(x) for x in (v.x, v.y, v.z)) and 0.03 <= v.z <= 1.0:
+            self.wheel_targets = (v.x, v.y, v.z, time.monotonic()+0.5)
+
+    def on_gyro(self, msg: Imu) -> None:
+        w = msg.angular_velocity.z
+        if math.isfinite(w):
+            self.motion["IMU gyro"] = [None, round(w, 3)], time.monotonic()+0.6
 
     def on_collision(self, msg) -> None:
         self.values["collision"] = dict(action=int(msg.action_type),
@@ -114,4 +129,12 @@ class Diagnostics:
         values["status"] = self.status
         values["motion"] = {name: value for name, (value, expiry) in self.motion.copy().items()
                             if expiry > now}
+        targets = self.wheel_targets
+        if targets and targets[3] > now:
+            left, right, width, _ = targets
+            measured = values["motion"].get("Wheel odometry")
+            values["wheels"] = dict(target=[left, right])
+            if measured:
+                v, yaw = measured
+                values["wheels"]["measured"] = [v-yaw*width/2, v+yaw*width/2]
         return values

@@ -29,7 +29,9 @@ swarm2 **78**).
   **0.35 m/s** or the existing lower cap. The original hardware watchdog,
   Collision Monitor remains in the chain. In cooperative exploration and
   return-home trees, a planner failure can clear and wait, but backup is
-  reserved for recoverable controller errors without a concurrent planner error.
+  reserved for a FollowPath progress failure (105) without a concurrent
+  planner error. Predicted collision/no valid control (106) does not trigger
+  reverse. There is no added cooldown.
 
 Before alignment there is no common frame for comparing goals or poses.
 Collision avoidance in that phase uses each robot's own sensors. Space the
@@ -41,12 +43,12 @@ supervise the first run and confirm the displayed alignment before relying on it
 ## Install
 
 1. Stop the old cooperative or standalone launches on both Pis.
-2. Copy `cooperative_mapping_v3.zip` into `~/Downloads` on **both** Pis.
+2. Copy `cooperative_mapping_v4.zip` into `~/Downloads` on **both** Pis.
 3. On each Pi:
 
 ```bash
 cd ~/Documents/swarm-mono
-python3 -m zipfile -e ~/Downloads/cooperative_mapping_v3.zip src/
+python3 -m zipfile -e ~/Downloads/cooperative_mapping_v4.zip src/
 sudo apt install python3-opencv python3-scipy python3-numpy python3-yaml openssh-client
 python3 -m unittest discover -s src/cooperative_mapping -v
 ```
@@ -113,11 +115,21 @@ tools as the solo viewer, with snapshot import/export and a portable ZIP of the
 paths, frontier candidates, actual local/global footprint radii and latest scans.
 Motion diagnostics show linear and angular velocity before and after each
 command stage, and what the encoders and EKF measured. These are latest
-samples, so record a ROS bag if the order within a stop or turn matters.
+samples, so record a ROS bag if the order within a stop or turn matters. The
+sent L/R pair shows the logical targets handed to the motor board; the encoder
+pair is the measured speed in the same body convention.
+
+The generated swarm1 profile uses a 0.9 m maximum path lookahead and allows
+2.4 rad/s during pivots (0.144 m/s nominal per wheel with 0.12 m track width).
+The previous 2.0 rad/s produced 0.120 m/s per wheel, close to swarm1's observed
+startup threshold. The bridge's normal driving angular limit, cruise cap,
+collision checks and wheel calibration remain in place. Verify the physical
+response on a supervised run.
 
 ## How much overlap?
 
-Automatic registration needs at least **12% of the sampled known cells in
+Automatic registration tries occupied wall contours as well as interior
+features. No starting poses are entered. It needs at least **12% of the sampled known cells in
 each map** to overlap, at least **800 sampled known cells** and **60 sampled
 overlapping occupied cells** in each direction, and at least **72%** of the
 overlapping occupied samples within **0.18 m** of a wall in the other map.

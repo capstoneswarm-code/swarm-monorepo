@@ -205,6 +205,7 @@ async function render(data) {
   const {shared, local, remote, grids} = data;
   const diag = data.registration ?? {};
   const checks = [];
+  if (diag.feature_input) checks.push(diag.feature_input);
   if (Number.isFinite(diag.matches)) checks.push(diag.matches+" mutual matches");
   if (Number.isFinite(diag.inliers)) checks.push(diag.inliers+" rigid-fit inliers");
   if (Number.isFinite(diag.overlap_fraction)) checks.push((100*diag.overlap_fraction).toFixed(1)+"% known overlap / 12% minimum");
@@ -253,15 +254,22 @@ async function render(data) {
           const cell=document.createElement("th");cell.textContent=title;row.append(cell);
         }
         table.append(row);
-        for (const name of ["Nav2","Smoothed","After collision check","To wheel bridge","Wheel odometry","EKF odometry"]) {
+        for (const name of ["Nav2","Smoothed","After collision check","To wheel bridge","Wheel odometry","EKF odometry","IMU gyro"]) {
           const row=document.createElement("tr");
           const values=debug.motion?.[name];
-          for (const value of [name, ...(values ? values.map(x=>x.toFixed(3)) : ["—","—"])]) {
+          for (const value of [name, ...(values ? values.map(x=>x===null?"—":x.toFixed(3)) : ["—","—"])]) {
             const cell=document.createElement("td");cell.textContent=value;row.append(cell);
           }
           table.append(row);
         }
         info.append(table);
+        if (debug.wheels) {
+          const wheels = document.createElement("p");
+          const lr = values => values ? values.map(x=>x.toFixed(3)).join(" / ") : "—";
+          wheels.textContent = "L/R wheel speeds (m/s) · sent "+lr(debug.wheels.target)
+            +" · encoder "+lr(debug.wheels.measured);
+          info.append(wheels);
+        }
       }
     }
     details.append(info);

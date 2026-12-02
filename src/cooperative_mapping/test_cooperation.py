@@ -16,7 +16,7 @@ from unittest.mock import patch
 import numpy as np
 from scipy import ndimage as ndi
 
-from core import Grid, agreement, inverse, merge, must_yield, register, separation_mask, transform
+from core import Grid, agreement, inverse, merge, must_yield, register, separation_mask, transform, wall_features
 from prepare import patch_explorer, prepare
 
 
@@ -142,6 +142,16 @@ class CoreTests(unittest.TestCase):
         grid = Grid(a, 0.05, 0, 0)
         self.assertIsNone(register(grid, grid))
 
+    def test_wall_features_retain_edges_at_unknown_space(self):
+        data = np.full((60, 60), -1, dtype=np.int8)
+        data[20:40, 20:40] = 0
+        data[20:40, 20] = 100
+        wall, mask = wall_features(data)
+        self.assertEqual(wall[30, 19], wall[30, 21])
+        self.assertLess(wall[30, 20], wall[30, 19])
+        self.assertEqual(mask[30, 20], 255)
+        self.assertEqual(mask[30, 39], 0)
+
     def test_reservation_and_tie_break(self):
         mask = np.ones((100, 100), bool)
         filtered = separation_mask(mask, (0.1, -5, -5, 0), [0, 0, 0])
@@ -220,10 +230,11 @@ collision_monitor:
 velocity_smoother:
   ros__parameters:
     max_velocity: [0.5, 0.0, 2.0]
+    min_velocity: [-0.08, 0.0, -2.0]
 controller_server:
   ros__parameters:
-    FollowPath: {desired_linear_vel: 0.5}
-    HomeFollowPath: {desired_linear_vel: 0.5}
+    FollowPath: {desired_linear_vel: 0.5, lookahead_dist: 2.0}
+    HomeFollowPath: {desired_linear_vel: 0.5, lookahead_dist: 2.0}
 bt_navigator:
   ros__parameters:
     default_nav_to_pose_bt_xml: ~/Documents/swarm-mono/src/wheel_ekf_demo/manual_nav.xml

@@ -1,0 +1,822 @@
+Script started on 2026-11-30 21:35:26-05:00 [TERM="xterm-256color" TTY="/dev/pts/4" COLUMNS="126" LINES="34"]
+[?2004h]0;swarm1@swarm1: ~/Documents/swarm-mono[01;32mswarm1@swarm1[00m:[01;34m~/Documents/swarm-mono[00m$ sudo shutdown nowbash src/wheel_ekf_demo/start_nav2.sh robot_radius:=0.14 hardware_config:="$PWD/src/wheel_ekf_demo/hardware.yaml"
+[?2004l[INFO] [launch]: All log files can be found below /home/swarm1/.ros/log/2026-11-30-21-35-33-032789-swarm1-5694
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [robot_hardware-1]: process started with pid [5756]
+[INFO] [static_transform_publisher-2]: process started with pid [5757]
+[INFO] [sllidar_node-3]: process started with pid [5758]
+[INFO] [async_slam_toolbox_node-4]: process started with pid [5759]
+[INFO] [planner_server-5]: process started with pid [5760]
+[INFO] [controller_server-6]: process started with pid [5761]
+[INFO] [behavior_server-7]: process started with pid [5762]
+[INFO] [velocity_smoother-8]: process started with pid [5763]
+[INFO] [collision_monitor-9]: process started with pid [5764]
+[INFO] [bt_navigator-10]: process started with pid [5765]
+[INFO] [lifecycle_manager-11]: process started with pid [5766]
+[INFO] [frontier_explorer-12]: process started with pid [5767]
+[static_transform_publisher-2] [INFO] [1796092533.513772686] [base_to_laser]: Spinning until stopped - publishing transform
+[static_transform_publisher-2] translation: ('0.000000', '0.000000', '0.000000')
+[static_transform_publisher-2] rotation: ('0.000000', '0.000000', '1.000000', '0.000000')
+[static_transform_publisher-2] from 'base_link' to 'laser'
+[sllidar_node-3] [INFO] [1796092533.762396442] [sllidar_node]: SLLidar running on ROS2 package SLLidar.ROS2 SDK Version:1.0.1, SLLIDAR SDK Version:2.1.0
+[sllidar_node-3] [INFO] [1796092533.799838389] [sllidar_node]: SLLidar S/N: B4ABFA92C3E49EC6A5EB9AF322765566
+[sllidar_node-3] [INFO] [1796092533.799952148] [sllidar_node]: Firmware Ver: 1.29
+[sllidar_node-3] [INFO] [1796092533.799975352] [sllidar_node]: Hardware Rev: 7
+[sllidar_node-3] [INFO] [1796092533.802862970] [sllidar_node]: SLLidar health status : 0
+[sllidar_node-3] [INFO] [1796092533.802928340] [sllidar_node]: SLLidar health status : OK.
+[behavior_server-7] [INFO] [1796092533.967199980] [behavior_server]: 
+[behavior_server-7] 	behavior_server lifecycle node launched. 
+[behavior_server-7] 	Waiting on external lifecycle transitions to activate
+[behavior_server-7] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[velocity_smoother-8] [INFO] [1796092533.999254633] [velocity_smoother]: 
+[velocity_smoother-8] 	velocity_smoother lifecycle node launched. 
+[velocity_smoother-8] 	Waiting on external lifecycle transitions to activate
+[velocity_smoother-8] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[sllidar_node-3] [INFO] [1796092534.114137082] [sllidar_node]: current scan mode: Sensitivity, sample rate: 8 Khz, max_distance: 12.0 m, scan frequency:10.0 Hz, 
+[planner_server-5] [INFO] [1796092534.261153871] [planner_server]: 
+[planner_server-5] 	planner_server lifecycle node launched. 
+[planner_server-5] 	Waiting on external lifecycle transitions to activate
+[planner_server-5] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[planner_server-5] [INFO] [1796092534.280254501] [planner_server]: Creating
+[bt_navigator-10] [INFO] [1796092534.342964724] [bt_navigator]: 
+[bt_navigator-10] 	bt_navigator lifecycle node launched. 
+[bt_navigator-10] 	Waiting on external lifecycle transitions to activate
+[bt_navigator-10] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[lifecycle_manager-11] [INFO] [1796092534.364235124] [lifecycle_manager_nav]: Creating
+[bt_navigator-10] [INFO] [1796092534.378608254] [bt_navigator]: Creating
+[lifecycle_manager-11] [INFO] [1796092534.387573035] [lifecycle_manager_nav]: [34m[1mCreating and initializing lifecycle service clients[0m[0m
+[async_slam_toolbox_node-4] [INFO] [1796092534.470315903] [slam_toolbox]: Node using stack size 40000000
+[async_slam_toolbox_node-4] [INFO] [1796092534.477918707] [slam_toolbox]: Configuring
+[controller_server-6] [INFO] [1796092534.495732473] [controller_server]: 
+[controller_server-6] 	controller_server lifecycle node launched. 
+[controller_server-6] 	Waiting on external lifecycle transitions to activate
+[controller_server-6] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[controller_server-6] [INFO] [1796092534.513855644] [controller_server]: Creating controller server
+[collision_monitor-9] [INFO] [1796092534.531315984] [collision_monitor]: 
+[collision_monitor-9] 	collision_monitor lifecycle node launched. 
+[collision_monitor-9] 	Waiting on external lifecycle transitions to activate
+[collision_monitor-9] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[async_slam_toolbox_node-4] [INFO] [1796092534.547335108] [slam_toolbox]: Using solver plugin solver_plugins::CeresSolver
+[async_slam_toolbox_node-4] [INFO] [1796092534.547691811] [slam_toolbox]: CeresSolver: Using SCHUR_JACOBI preconditioner.
+[planner_server-5] [INFO] [1796092534.605228516] [global_costmap.global_costmap]: 
+[planner_server-5] 	global_costmap lifecycle node launched. 
+[planner_server-5] 	Waiting on external lifecycle transitions to activate
+[planner_server-5] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[planner_server-5] [INFO] [1796092534.607884099] [global_costmap.global_costmap]: Creating Costmap
+[controller_server-6] [INFO] [1796092534.689490694] [local_costmap.local_costmap]: 
+[controller_server-6] 	local_costmap lifecycle node launched. 
+[controller_server-6] 	Waiting on external lifecycle transitions to activate
+[controller_server-6] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[controller_server-6] [INFO] [1796092534.692706811] [local_costmap.local_costmap]: Creating Costmap
+[INFO] [launch.user]: [LifecycleLaunch] Slamtoolbox node is activating.
+[async_slam_toolbox_node-4] [INFO] [1796092534.790605769] [slam_toolbox]: Activating
+[robot_hardware-1] ROS domain 79; left M1, right M2; nominal target 1.000 m/s.
+[robot_hardware-1] Track width 0.120 m. Check hardware.yaml against your chassis.
+[robot_hardware-1] Keep the robot STILL for 3.0s gyro calibration...
+[lifecycle_manager-11] [INFO] [1796092535.086942343] [lifecycle_manager_nav]: [34m[1mCreating and initializing lifecycle service servers[0m[0m
+[lifecycle_manager-11] [INFO] [1796092535.112222174] [lifecycle_manager_nav]: [34m[1mStarting managed nodes bringup...[0m[0m
+[lifecycle_manager-11] [INFO] [1796092535.112338970] [lifecycle_manager_nav]: [34m[1mConfiguring planner_server[0m[0m
+[planner_server-5] [INFO] [1796092535.113653002] [planner_server]: Configuring
+[planner_server-5] [INFO] [1796092535.113737316] [global_costmap.global_costmap]: Configuring
+[planner_server-5] [INFO] [1796092535.154828235] [global_costmap.global_costmap]: Using plugin "static_layer"
+[planner_server-5] [INFO] [1796092535.160546269] [global_costmap.global_costmap]: Subscribing to the map topic (/map) with transient local durability
+[planner_server-5] [INFO] [1796092535.166451562] [global_costmap.global_costmap]: Initialized plugin "static_layer"
+[planner_server-5] [INFO] [1796092535.166562747] [global_costmap.global_costmap]: Using plugin "obstacle_layer"
+[planner_server-5] [INFO] [1796092535.166951116] [global_costmap.global_costmap]: Subscribed to Topics: scan
+[planner_server-5] [INFO] [1796092535.176381135] [global_costmap.global_costmap]: Initialized plugin "obstacle_layer"
+[planner_server-5] [INFO] [1796092535.176496505] [global_costmap.global_costmap]: Using plugin "inflation_layer"
+[planner_server-5] [INFO] [1796092535.176865726] [global_costmap.global_costmap]: Initialized plugin "inflation_layer"
+[planner_server-5] [INFO] [1796092535.286036166] [planner_server]: Created global planner plugin GridBased of type nav2_navfn_planner::NavfnPlanner
+[planner_server-5] [INFO] [1796092535.286145981] [planner_server]: Configuring plugin GridBased of type NavfnPlanner
+[planner_server-5] [INFO] [1796092535.286395554] [planner_server]: Planner Server has GridBased  planners available.
+[lifecycle_manager-11] [INFO] [1796092535.349403927] [lifecycle_manager_nav]: [34m[1mConfiguring controller_server[0m[0m
+[controller_server-6] [INFO] [1796092535.350985718] [controller_server]: Configuring controller interface
+[controller_server-6] [INFO] [1796092535.351065199] [controller_server]: getting progress checker plugins..
+[controller_server-6] [INFO] [1796092535.351206476] [controller_server]: getting goal checker plugins..
+[controller_server-6] [INFO] [1796092535.351245068] [controller_server]: Controller frequency set to 15.0000Hz
+[controller_server-6] [INFO] [1796092535.351328438] [local_costmap.local_costmap]: Configuring
+[controller_server-6] [INFO] [1796092535.379409703] [local_costmap.local_costmap]: Using plugin "obstacle_layer"
+[controller_server-6] [INFO] [1796092535.393528224] [local_costmap.local_costmap]: Subscribed to Topics: scan
+[controller_server-6] [INFO] [1796092535.406253324] [local_costmap.local_costmap]: Initialized plugin "obstacle_layer"
+[controller_server-6] [INFO] [1796092535.406358435] [local_costmap.local_costmap]: Using plugin "inflation_layer"
+[controller_server-6] [INFO] [1796092535.406668748] [local_costmap.local_costmap]: Initialized plugin "inflation_layer"
+[controller_server-6] [INFO] [1796092535.479537047] [controller_server]: Created progress_checker : progress_checker of type nav2_controller::SimpleProgressChecker
+[controller_server-6] [INFO] [1796092535.479716287] [controller_server]: Controller Server has progress_checker  progress checkers available.
+[controller_server-6] [INFO] [1796092535.481252948] [controller_server]: Created goal checker : goal_checker of type nav2_controller::SimpleGoalChecker
+[controller_server-6] [INFO] [1796092535.481485873] [controller_server]: Created goal checker : explore_goal_checker of type nav2_controller::SimpleGoalChecker
+[controller_server-6] [INFO] [1796092535.481557614] [controller_server]: Created goal checker : home_goal_checker of type nav2_controller::SimpleGoalChecker
+[controller_server-6] [INFO] [1796092535.481632225] [controller_server]: Controller Server has goal_checker explore_goal_checker home_goal_checker  goal checkers available.
+[controller_server-6] [INFO] [1796092535.484122419] [controller_server]: Created controller : FollowPath of type nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092535.497984404] [controller_server]: Created controller : HomeFollowPath of type nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092535.510354431] [controller_server]: Controller Server has FollowPath HomeFollowPath  controllers available.
+[lifecycle_manager-11] [INFO] [1796092535.543970804] [lifecycle_manager_nav]: [34m[1mConfiguring behavior_server[0m[0m
+[behavior_server-7] [INFO] [1796092535.546361332] [behavior_server]: Configuring
+[behavior_server-7] [INFO] [1796092535.594777039] [behavior_server]: Creating behavior plugin spin of type nav2_behaviors::Spin
+[behavior_server-7] [INFO] [1796092535.596757938] [behavior_server]: Creating behavior plugin backup of type nav2_behaviors::BackUp
+[behavior_server-7] [INFO] [1796092535.598349284] [behavior_server]: Creating behavior plugin wait of type nav2_behaviors::Wait
+[async_slam_toolbox_node-4] [INFO] [1796092535.605928867] [slam_toolbox]: Message Filter dropping message: frame 'laser' at time 1796092534.114 for reason 'discarding message because the queue is full'
+[behavior_server-7] [INFO] [1796092535.620873107] [behavior_server]: Configuring spin
+[behavior_server-7] [INFO] [1796092535.691079101] [behavior_server]: Configuring backup
+[behavior_server-7] [INFO] [1796092535.767680460] [behavior_server]: Configuring wait
+[lifecycle_manager-11] [INFO] [1796092535.834224506] [lifecycle_manager_nav]: [34m[1mConfiguring velocity_smoother[0m[0m
+[velocity_smoother-8] [INFO] [1796092535.835637778] [velocity_smoother]: Configuring velocity smoother
+[lifecycle_manager-11] [INFO] [1796092535.850225445] [lifecycle_manager_nav]: [34m[1mConfiguring collision_monitor[0m[0m
+[collision_monitor-9] [INFO] [1796092535.852190456] [collision_monitor]: Configuring
+[collision_monitor-9] [INFO] [1796092535.866604606] [collision_monitor]: [scan]: Creating Scan
+[collision_monitor-9] [INFO] [1796092535.873349376] [collision_monitor]: [StopZone]: Creating Polygon
+[collision_monitor-9] [INFO] [1796092535.873431006] [collision_monitor]: [StopZone]: Creating Circle
+[collision_monitor-9] [INFO] [1796092535.874301243] [collision_monitor]: [FootprintApproach]: Creating Polygon
+[collision_monitor-9] [INFO] [1796092535.874406280] [collision_monitor]: [FootprintApproach]: Polygon points are not defined. Using dynamic subscription instead.
+[collision_monitor-9] [INFO] [1796092535.874600353] [collision_monitor]: [FootprintApproach]: Making footprint subscriber on /local_costmap/published_footprint topic
+[lifecycle_manager-11] [INFO] [1796092535.924621220] [lifecycle_manager_nav]: [34m[1mConfiguring bt_navigator[0m[0m
+[bt_navigator-10] [INFO] [1796092535.925923197] [bt_navigator]: Configuring
+[bt_navigator-10] [INFO] [1796092535.949511145] [bt_navigator]: Creating navigator id navigate_to_pose of type nav2_bt_navigator::NavigateToPoseNavigator
+[bt_navigator-10] [WARN] [1796092535.957904743] [bt_navigator]: error_code_name_prefixes parameters were not set. Using default values of: assisted_teleop backup compute_path dock_robot drive_on_heading follow_path nav_thru_poses nav_to_pose spin undock_robot wait
+[bt_navigator-10] Make sure these match your BT and there are not other sources of error codes youreported to your application
+[lifecycle_manager-11] [INFO] [1796092536.218223291] [lifecycle_manager_nav]: [34m[1mActivating planner_server[0m[0m
+[planner_server-5] [INFO] [1796092536.222714849] [planner_server]: Activating
+[planner_server-5] [INFO] [1796092536.222799682] [global_costmap.global_costmap]: Activating
+[planner_server-5] [INFO] [1796092536.222816885] [global_costmap.global_costmap]: Checking transform
+[planner_server-5] [INFO] [1796092536.222875478] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[frontier_explorer-12] [INFO] [1796092536.582678567] [frontier_explorer]: Waiting for a fresh live /map
+[planner_server-5] [INFO] [1796092536.722954675] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[planner_server-5] [INFO] [1796092537.222930551] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[planner_server-5] [INFO] [1796092537.722930202] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[robot_hardware-1] Sensor-axis gyro bias (deg/s): -2.447, +1.201, +0.861
+[async_slam_toolbox_node-4] [INFO] [1796092538.134077130] [slam_toolbox]: Message Filter dropping message: frame 'laser' at time 1796092537.853 for reason 'discarding message because the queue is full'
+[planner_server-5] [INFO] [1796092538.222930366] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[planner_server-5] [INFO] [1796092538.722935600] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[robot_hardware-1] Nav2 mode: waiting for TwistStamped on /hardware_demo/nav_cmd_vel; Ctrl+C stops motors.
+[robot_hardware-1] Waiting for measured wheel speed and fresh EKF output...
+[planner_server-5] [INFO] [1796092539.222927198] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[robot_hardware-1] Waiting for measured wheel speed and fresh EKF output...
+[planner_server-5] [INFO] [1796092539.722929182] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[robot_hardware-1] Waiting for measured wheel speed and fresh EKF output...
+[robot_hardware-1] READY: travel and heading zeroed at the first fresh EKF sample.
+[robot_hardware-1] Positive heading = counterclockwise; position axes are relative to startup.
+[planner_server-5] [INFO] [1796092540.222930382] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[async_slam_toolbox_node-4] [WARN] [1796092540.260883286] [slam_toolbox]: minimum laser range setting (0.0 m) exceeds the capabilities of the used Lidar (0.1 m)
+[async_slam_toolbox_node-4] [WARN] [1796092540.260976712] [slam_toolbox]: maximum laser range setting (20.0 m) exceeds the capabilities of the used Lidar (12.0 m)
+[async_slam_toolbox_node-4] Registering sensor: [Custom Described Lidar]
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=+0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [INFO] [1796092540.724383110] [global_costmap.global_costmap]: start
+[planner_server-5] [INFO] [1796092540.925195297] [global_costmap.global_costmap]: StaticLayer: Resizing costmap to 121 X 74 at 0.020000 m/pix
+[frontier_explorer-12] [INFO] [1796092541.045928044] [frontier_explorer]: Waiting for active Nav2
+[robot_hardware-1] Stopped: Measurements became stale during I/O; stopping
+[robot_hardware-1] For ROS startup errors, inspect ekf.log beside this script.
+[planner_server-5] [INFO] [1796092541.228149879] [planner_server]: Activating plugin GridBased of type NavfnPlanner
+[planner_server-5] [INFO] [1796092541.238451196] [planner_server]: Creating bond (planner_server) to lifecycle manager.
+[lifecycle_manager-11] [INFO] [1796092541.371477849] [lifecycle_manager_nav]: Server planner_server connected with bond.
+[lifecycle_manager-11] [INFO] [1796092541.371663700] [lifecycle_manager_nav]: [34m[1mActivating controller_server[0m[0m
+[controller_server-6] [INFO] [1796092541.373397472] [controller_server]: Activating
+[controller_server-6] [INFO] [1796092541.373499305] [local_costmap.local_costmap]: Activating
+[controller_server-6] [INFO] [1796092541.373526027] [local_costmap.local_costmap]: Checking transform
+[controller_server-6] [INFO] [1796092541.373771248] [local_costmap.local_costmap]: start
+[async_slam_toolbox_node-4] [INFO] [1796092541.391044633] [slam_toolbox]: Message Filter dropping message: frame 'laser' at time 1796092541.107 for reason 'discarding message because the queue is full'
+[planner_server-5] [INFO] [1796092541.411575859] [global_costmap.global_costmap]: Message Filter dropping message: frame 'laser' at time 1796092540.972 for reason 'the timestamp on the message is earlier than all the data in the transform cache'
+[ERROR] [robot_hardware-1]: process has died [pid 5756, exit code 1, cmd '/usr/bin/python3 -u /home/swarm1/Documents/swarm-mono/src/wheel_ekf_demo/robot_demo.py --nav2 --domain-id 79 --config /home/swarm1/Documents/swarm-mono/src/wheel_ekf_demo/hardware.yaml'].
+[INFO] [frontier_explorer-12]: sending signal 'SIGINT' to process[frontier_explorer-12]
+[INFO] [lifecycle_manager-11]: sending signal 'SIGINT' to process[lifecycle_manager-11]
+[INFO] [bt_navigator-10]: sending signal 'SIGINT' to process[bt_navigator-10]
+[INFO] [collision_monitor-9]: sending signal 'SIGINT' to process[collision_monitor-9]
+[INFO] [velocity_smoother-8]: sending signal 'SIGINT' to process[velocity_smoother-8]
+[INFO] [behavior_server-7]: sending signal 'SIGINT' to process[behavior_server-7]
+[INFO] [controller_server-6]: sending signal 'SIGINT' to process[controller_server-6]
+[INFO] [planner_server-5]: sending signal 'SIGINT' to process[planner_server-5]
+[INFO] [async_slam_toolbox_node-4]: sending signal 'SIGINT' to process[async_slam_toolbox_node-4]
+[INFO] [sllidar_node-3]: sending signal 'SIGINT' to process[sllidar_node-3]
+[INFO] [static_transform_publisher-2]: sending signal 'SIGINT' to process[static_transform_publisher-2]
+[controller_server-6] [INFO] [1796092541.579069005] [controller_server]: Activating controller: HomeFollowPath of type regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092541.579121190] [controller_server]: Activating controller: FollowPath of type regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092541.579149875] [controller_server]: Creating bond (controller_server) to lifecycle manager.
+[controller_server-6] [INFO] [1796092541.690494399] [local_costmap.local_costmap]: Message Filter dropping message: frame 'laser' at time 1796092541.274 for reason 'the timestamp on the message is earlier than all the data in the transform cache'
+[lifecycle_manager-11] [INFO] [1796092541.692251633] [lifecycle_manager_nav]: Server controller_server connected with bond.
+[lifecycle_manager-11] [INFO] [1796092541.692303874] [lifecycle_manager_nav]: [34m[1mActivating behavior_server[0m[0m
+[lifecycle_manager-11] [INFO] [1796092541.805863409] [lifecycle_manager_nav]: Server behavior_server connected with bond.
+[lifecycle_manager-11] [INFO] [1796092541.805933779] [lifecycle_manager_nav]: [34m[1mActivating velocity_smoother[0m[0m
+[lifecycle_manager-11] [INFO] [1796092541.918304022] [lifecycle_manager_nav]: Server velocity_smoother connected with bond.
+[lifecycle_manager-11] [INFO] [1796092541.918367818] [lifecycle_manager_nav]: [34m[1mActivating collision_monitor[0m[0m
+[behavior_server-7] [INFO] [1796092541.692787946] [behavior_server]: Activating
+[behavior_server-7] [INFO] [1796092541.692826354] [behavior_server]: Activating spin
+[behavior_server-7] [INFO] [1796092541.692848187] [behavior_server]: Activating backup
+[behavior_server-7] [INFO] [1796092541.692868242] [behavior_server]: Activating wait
+[behavior_server-7] [INFO] [1796092541.692892039] [behavior_server]: Creating bond (behavior_server) to lifecycle manager.
+[velocity_smoother-8] [INFO] [1796092541.806517240] [velocity_smoother]: Activating
+[velocity_smoother-8] [INFO] [1796092541.806609647] [velocity_smoother]: Creating bond (velocity_smoother) to lifecycle manager.
+[collision_monitor-9] [INFO] [1796092541.918834650] [collision_monitor]: Activating
+[collision_monitor-9] [INFO] [1796092541.918894798] [collision_monitor]: Creating bond (collision_monitor) to lifecycle manager.
+[lifecycle_manager-11] [INFO] [1796092542.010150965] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[lifecycle_manager-11] [INFO] [1796092542.010330224] [lifecycle_manager_nav]: Running Nav2 LifecycleManager rcl preshutdown (lifecycle_manager_nav)
+[bt_navigator-10] [INFO] [1796092542.013139826] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[bt_navigator-10] [INFO] [1796092542.013447899] [bt_navigator]: Running Nav2 LifecycleNode rcl preshutdown (bt_navigator)
+[bt_navigator-10] [INFO] [1796092542.013585232] [bt_navigator]: Cleaning up
+[collision_monitor-9] [INFO] [1796092542.017077609] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[collision_monitor-9] [INFO] [1796092542.017267701] [collision_monitor]: Running Nav2 LifecycleNode rcl preshutdown (collision_monitor)
+[collision_monitor-9] [INFO] [1796092542.017383330] [collision_monitor]: Deactivating
+[collision_monitor-9] [INFO] [1796092542.017423774] [collision_monitor]: Destroying bond (collision_monitor) to lifecycle manager.
+[velocity_smoother-8] [INFO] [1796092542.020092191] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[velocity_smoother-8] [INFO] [1796092542.020293987] [velocity_smoother]: Running Nav2 LifecycleNode rcl preshutdown (velocity_smoother)
+[velocity_smoother-8] [INFO] [1796092542.020431560] [velocity_smoother]: Deactivating
+[velocity_smoother-8] [INFO] [1796092542.020488875] [velocity_smoother]: Destroying bond (velocity_smoother) to lifecycle manager.
+[controller_server-6] [INFO] [1796092542.024622916] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[controller_server-6] [INFO] [1796092542.024781879] [controller_server]: Running Nav2 LifecycleNode rcl preshutdown (controller_server)
+[controller_server-6] [INFO] [1796092542.024899878] [controller_server]: Deactivating
+[controller_server-6] [INFO] [1796092542.024931045] [controller_server]: Deactivating controller: HomeFollowPath of type regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092542.024952323] [controller_server]: Deactivating controller: FollowPath of type regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092542.024991415] [local_costmap.local_costmap]: Deactivating
+[behavior_server-7] [INFO] [1796092542.025797209] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[behavior_server-7] [INFO] [1796092542.025939023] [behavior_server]: Running Nav2 LifecycleNode rcl preshutdown (behavior_server)
+[behavior_server-7] [INFO] [1796092542.026075152] [behavior_server]: Deactivating
+[behavior_server-7] [INFO] [1796092542.026123022] [behavior_server]: Destroying bond (behavior_server) to lifecycle manager.
+[collision_monitor-9] [INFO] [1796092542.028814161] [collision_monitor]: Cleaning up
+[collision_monitor-9] [INFO] [1796092542.028888402] [collision_monitor]: [StopZone]: Destroying Circle
+[collision_monitor-9] [INFO] [1796092542.028904346] [collision_monitor]: [StopZone]: Destroying Polygon
+[collision_monitor-9] [INFO] [1796092542.028921920] [collision_monitor]: [FootprintApproach]: Destroying Polygon
+[collision_monitor-9] [INFO] [1796092542.028939643] [collision_monitor]: [scan]: Destroying Scan
+[velocity_smoother-8] [INFO] [1796092542.031067765] [velocity_smoother]: Cleaning up
+[velocity_smoother-8] [INFO] [1796092542.031178765] [velocity_smoother]: Destroying bond (velocity_smoother) to lifecycle manager.
+[planner_server-5] [INFO] [1796092542.033373109] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[planner_server-5] [INFO] [1796092542.033622904] [planner_server]: Running Nav2 LifecycleNode rcl preshutdown (planner_server)
+[planner_server-5] [INFO] [1796092542.033729386] [planner_server]: Deactivating
+[planner_server-5] [INFO] [1796092542.033782552] [global_costmap.global_costmap]: Deactivating
+[lifecycle_manager-11] [INFO] [1796092542.036423932] [lifecycle_manager_nav]: Server collision_monitor connected with bond.
+[lifecycle_manager-11] [INFO] [1796092542.036541265] [lifecycle_manager_nav]: [34m[1mActivating bt_navigator[0m[0m
+[behavior_server-7] [INFO] [1796092542.038187352] [behavior_server]: Cleaning up
+[async_slam_toolbox_node-4] [INFO] [1796092542.045288754] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[static_transform_publisher-2] [INFO] [1796092542.055068424] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[velocity_smoother-8] [INFO] [1796092542.058554227] [velocity_smoother]: Destroying
+[velocity_smoother-8] [WARN] [1796092542.058681320] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[collision_monitor-9] [INFO] [1796092542.071351536] [collision_monitor]: Destroying bond (collision_monitor) to lifecycle manager.
+[async_slam_toolbox_node-4] Unregistering sensor: Custom Described Lidar
+[behavior_server-7] [INFO] [1796092542.091851263] [behavior_server]: Destroying bond (behavior_server) to lifecycle manager.
+[collision_monitor-9] [INFO] [1796092542.131391925] [collision_monitor]: Destroying
+[collision_monitor-9] [WARN] [1796092542.131470980] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[bt_navigator-10] [WARN] [1796092542.144162715] [rcl_lifecycle]: No transition matching 3 found for current state cleaningup
+[bt_navigator-10] [WARN] [1796092542.144242067] [rcl_lifecycle]: No transition matching 3 found for current state cleaningup
+[bt_navigator-10] [ERROR] [1796092542.144272048] [bt_navigator]: Unable to start transition 3 from current state cleaningup: Transition is not registered., at ./src/rcl_lifecycle.c:355
+[lifecycle_manager-11] [ERROR] [1796092542.169647610] [lifecycle_manager_nav]: Failed to change state for node: bt_navigator
+[lifecycle_manager-11] [ERROR] [1796092542.169772517] [lifecycle_manager_nav]: Failed to bring up all requested nodes. Aborting bringup.
+[controller_server-6] [INFO] [1796092542.175906700] [controller_server]: Destroying bond (controller_server) to lifecycle manager.
+[bt_navigator-10] [INFO] [1796092542.185835018] [bt_navigator]: Completed Cleaning up
+[bt_navigator-10] [INFO] [1796092542.186019499] [bt_navigator]: Destroying bond (bt_navigator) to lifecycle manager.
+[controller_server-6] [INFO] [1796092542.206483930] [controller_server]: Cleaning up
+[controller_server-6] [INFO] [1796092542.206567318] [controller_server]: Cleaning up controller: HomeFollowPath of type regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092542.206608281] [controller_server]: Cleaning up controller: FollowPath of type regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092542.206763392] [local_costmap.local_costmap]: Cleaning up
+[sllidar_node-3] [INFO] [1796092542.211289154] [sllidar_node]: Stop motor
+[planner_server-5] [INFO] [1796092542.225548124] [planner_server]: Deactivating plugin GridBased of type NavfnPlanner
+[planner_server-5] [INFO] [1796092542.225642494] [planner_server]: Destroying bond (planner_server) to lifecycle manager.
+[bt_navigator-10] [INFO] [1796092542.236274366] [bt_navigator]: Destroying
+[bt_navigator-10] [WARN] [1796092542.236345717] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[planner_server-5] [INFO] [1796092542.236468236] [planner_server]: Cleaning up
+[behavior_server-7] [INFO] [1796092542.249609432] [behavior_server]: Destroying
+[behavior_server-7] [WARN] [1796092542.249709283] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[INFO] [velocity_smoother-8]: process has finished cleanly [pid 5763]
+[planner_server-5] [INFO] [1796092542.366101685] [global_costmap.global_costmap]: Cleaning up
+[INFO] [static_transform_publisher-2]: process has finished cleanly [pid 5757]
+[async_slam_toolbox_node-4] [WARN] [1796092542.394381348] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(3) in destructor
+[planner_server-5] [INFO] [1796092542.409797241] [planner_server]: Cleaning up plugin GridBased of type NavfnPlanner
+[planner_server-5] [INFO] [1796092542.409971333] [planner_server]: Destroying plugin GridBased of type NavfnPlanner
+[lifecycle_manager-11] [INFO] [1796092542.420583723] [lifecycle_manager_nav]: Destroying lifecycle_manager_nav
+[controller_server-6] [INFO] [1796092542.465772607] [controller_server]: Destroying bond (controller_server) to lifecycle manager.
+[controller_server-6] [INFO] [1796092542.494274584] [local_costmap.local_costmap]: Destroying
+[controller_server-6] [WARN] [1796092542.494339454] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[INFO] [collision_monitor-9]: process has finished cleanly [pid 5764]
+[INFO] [sllidar_node-3]: process has finished cleanly [pid 5758]
+[planner_server-5] [INFO] [1796092542.523753817] [planner_server]: Destroying bond (planner_server) to lifecycle manager.
+[planner_server-5] [INFO] [1796092542.534987168] [global_costmap.global_costmap]: Destroying
+[planner_server-5] [WARN] [1796092542.535055816] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[controller_server-6] [INFO] [1796092542.539774208] [controller_server]: Destroying
+[controller_server-6] [WARN] [1796092542.539822170] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[planner_server-5] [INFO] [1796092542.558305219] [planner_server]: Destroying
+[planner_server-5] [WARN] [1796092542.558351126] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[INFO] [behavior_server-7]: process has finished cleanly [pid 5762]
+[INFO] [bt_navigator-10]: process has finished cleanly [pid 5765]
+[INFO] [lifecycle_manager-11]: process has finished cleanly [pid 5766]
+[INFO] [async_slam_toolbox_node-4]: process has finished cleanly [pid 5759]
+[INFO] [controller_server-6]: process has finished cleanly [pid 5761]
+[INFO] [planner_server-5]: process has finished cleanly [pid 5760]
+[INFO] [frontier_explorer-12]: process has finished cleanly [pid 5767]
+[ERROR] [launch]: Caught exception in launch (see debug for traceback): Cannot shutdown a ROS adapter that is not running
+[?2004h]0;swarm1@swarm1: ~/Documents/swarm-mono[01;32mswarm1@swarm1[00m:[01;34m~/Documents/swarm-mono[00m$ bash src/wheel_ekf_demo/start_nav2.sh robot_radius:=0.14 hardware_config:="$PWD/src/wheel_ekf_demo/hardware.yaml"
+[?2004l[INFO] [launch]: All log files can be found below /home/swarm1/.ros/log/2026-11-30-21-36-11-434988-swarm1-6208
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [robot_hardware-1]: process started with pid [6266]
+[INFO] [static_transform_publisher-2]: process started with pid [6267]
+[INFO] [sllidar_node-3]: process started with pid [6268]
+[INFO] [async_slam_toolbox_node-4]: process started with pid [6269]
+[INFO] [planner_server-5]: process started with pid [6270]
+[INFO] [controller_server-6]: process started with pid [6271]
+[INFO] [behavior_server-7]: process started with pid [6272]
+[INFO] [velocity_smoother-8]: process started with pid [6273]
+[INFO] [collision_monitor-9]: process started with pid [6274]
+[INFO] [bt_navigator-10]: process started with pid [6277]
+[INFO] [lifecycle_manager-11]: process started with pid [6278]
+[INFO] [frontier_explorer-12]: process started with pid [6279]
+[sllidar_node-3] [INFO] [1796092571.951274523] [sllidar_node]: SLLidar running on ROS2 package SLLidar.ROS2 SDK Version:1.0.1, SLLIDAR SDK Version:2.1.0
+[sllidar_node-3] [INFO] [1796092571.988341967] [sllidar_node]: SLLidar S/N: B4ABFA92C3E49EC6A5EB9AF322765566
+[sllidar_node-3] [INFO] [1796092571.988455541] [sllidar_node]: Firmware Ver: 1.29
+[sllidar_node-3] [INFO] [1796092571.988477763] [sllidar_node]: Hardware Rev: 7
+[sllidar_node-3] [INFO] [1796092571.991227276] [sllidar_node]: SLLidar health status : 0
+[sllidar_node-3] [INFO] [1796092571.991307443] [sllidar_node]: SLLidar health status : OK.
+[static_transform_publisher-2] [INFO] [1796092572.204906671] [base_to_laser]: Spinning until stopped - publishing transform
+[static_transform_publisher-2] translation: ('0.000000', '0.000000', '0.000000')
+[static_transform_publisher-2] rotation: ('0.000000', '0.000000', '1.000000', '0.000000')
+[static_transform_publisher-2] from 'base_link' to 'laser'
+[sllidar_node-3] [INFO] [1796092572.285149532] [sllidar_node]: current scan mode: Sensitivity, sample rate: 8 Khz, max_distance: 12.0 m, scan frequency:10.0 Hz, 
+[robot_hardware-1] ROS domain 79; left M1, right M2; nominal target 1.000 m/s.
+[robot_hardware-1] Track width 0.120 m. Check hardware.yaml against your chassis.
+[robot_hardware-1] Keep the robot STILL for 3.0s gyro calibration...
+[velocity_smoother-8] [INFO] [1796092572.467289137] [velocity_smoother]: 
+[velocity_smoother-8] 	velocity_smoother lifecycle node launched. 
+[velocity_smoother-8] 	Waiting on external lifecycle transitions to activate
+[velocity_smoother-8] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[lifecycle_manager-11] [INFO] [1796092572.585071942] [lifecycle_manager_nav]: Creating
+[lifecycle_manager-11] [INFO] [1796092572.599337581] [lifecycle_manager_nav]: [34m[1mCreating and initializing lifecycle service clients[0m[0m
+[collision_monitor-9] [INFO] [1796092572.612213074] [collision_monitor]: 
+[collision_monitor-9] 	collision_monitor lifecycle node launched. 
+[collision_monitor-9] 	Waiting on external lifecycle transitions to activate
+[collision_monitor-9] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[bt_navigator-10] [INFO] [1796092572.652118514] [bt_navigator]: 
+[bt_navigator-10] 	bt_navigator lifecycle node launched. 
+[bt_navigator-10] 	Waiting on external lifecycle transitions to activate
+[bt_navigator-10] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[bt_navigator-10] [INFO] [1796092572.695958465] [bt_navigator]: Creating
+[async_slam_toolbox_node-4] [INFO] [1796092572.716175815] [slam_toolbox]: Node using stack size 40000000
+[behavior_server-7] [INFO] [1796092572.766398253] [behavior_server]: 
+[behavior_server-7] 	behavior_server lifecycle node launched. 
+[behavior_server-7] 	Waiting on external lifecycle transitions to activate
+[behavior_server-7] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[controller_server-6] [INFO] [1796092572.773763738] [controller_server]: 
+[controller_server-6] 	controller_server lifecycle node launched. 
+[controller_server-6] 	Waiting on external lifecycle transitions to activate
+[controller_server-6] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[planner_server-5] [INFO] [1796092572.779379764] [planner_server]: 
+[planner_server-5] 	planner_server lifecycle node launched. 
+[planner_server-5] 	Waiting on external lifecycle transitions to activate
+[planner_server-5] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[controller_server-6] [INFO] [1796092572.791699222] [controller_server]: Creating controller server
+[planner_server-5] [INFO] [1796092572.793240867] [planner_server]: Creating
+[controller_server-6] [INFO] [1796092572.864934633] [local_costmap.local_costmap]: 
+[controller_server-6] 	local_costmap lifecycle node launched. 
+[controller_server-6] 	Waiting on external lifecycle transitions to activate
+[controller_server-6] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[controller_server-6] [INFO] [1796092572.867041500] [local_costmap.local_costmap]: Creating Costmap
+[planner_server-5] [INFO] [1796092572.872314767] [global_costmap.global_costmap]: 
+[planner_server-5] 	global_costmap lifecycle node launched. 
+[planner_server-5] 	Waiting on external lifecycle transitions to activate
+[planner_server-5] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[planner_server-5] [INFO] [1796092572.872966784] [global_costmap.global_costmap]: Creating Costmap
+[async_slam_toolbox_node-4] [INFO] [1796092573.332246044] [slam_toolbox]: Configuring
+[async_slam_toolbox_node-4] [INFO] [1796092573.355368185] [slam_toolbox]: Using solver plugin solver_plugins::CeresSolver
+[async_slam_toolbox_node-4] [INFO] [1796092573.355641518] [slam_toolbox]: CeresSolver: Using SCHUR_JACOBI preconditioner.
+[INFO] [launch.user]: [LifecycleLaunch] Slamtoolbox node is activating.
+[async_slam_toolbox_node-4] [INFO] [1796092573.447700470] [slam_toolbox]: Activating
+[lifecycle_manager-11] [INFO] [1796092573.709042412] [lifecycle_manager_nav]: [34m[1mCreating and initializing lifecycle service servers[0m[0m
+[lifecycle_manager-11] [INFO] [1796092573.734088809] [lifecycle_manager_nav]: [34m[1mStarting managed nodes bringup...[0m[0m
+[lifecycle_manager-11] [INFO] [1796092573.734200123] [lifecycle_manager_nav]: [34m[1mConfiguring planner_server[0m[0m
+[planner_server-5] [INFO] [1796092573.738346449] [planner_server]: Configuring
+[planner_server-5] [INFO] [1796092573.738435319] [global_costmap.global_costmap]: Configuring
+[planner_server-5] [INFO] [1796092573.774751953] [global_costmap.global_costmap]: Using plugin "static_layer"
+[planner_server-5] [INFO] [1796092573.780511034] [global_costmap.global_costmap]: Subscribing to the map topic (/map) with transient local durability
+[planner_server-5] [INFO] [1796092573.785941191] [global_costmap.global_costmap]: Initialized plugin "static_layer"
+[planner_server-5] [INFO] [1796092573.786057283] [global_costmap.global_costmap]: Using plugin "obstacle_layer"
+[planner_server-5] [INFO] [1796092573.786426393] [global_costmap.global_costmap]: Subscribed to Topics: scan
+[async_slam_toolbox_node-4] [INFO] [1796092573.788105298] [slam_toolbox]: Message Filter dropping message: frame 'laser' at time 1796092572.285 for reason 'discarding message because the queue is full'
+[planner_server-5] [INFO] [1796092573.799581812] [global_costmap.global_costmap]: Initialized plugin "obstacle_layer"
+[planner_server-5] [INFO] [1796092573.799674405] [global_costmap.global_costmap]: Using plugin "inflation_layer"
+[planner_server-5] [INFO] [1796092573.800029756] [global_costmap.global_costmap]: Initialized plugin "inflation_layer"
+[planner_server-5] [INFO] [1796092573.860611399] [planner_server]: Created global planner plugin GridBased of type nav2_navfn_planner::NavfnPlanner
+[planner_server-5] [INFO] [1796092573.860694065] [planner_server]: Configuring plugin GridBased of type NavfnPlanner
+[planner_server-5] [INFO] [1796092573.860901713] [planner_server]: Planner Server has GridBased  planners available.
+[lifecycle_manager-11] [INFO] [1796092573.911405431] [lifecycle_manager_nav]: [34m[1mConfiguring controller_server[0m[0m
+[controller_server-6] [INFO] [1796092573.924337702] [controller_server]: Configuring controller interface
+[controller_server-6] [INFO] [1796092573.924404221] [controller_server]: getting progress checker plugins..
+[controller_server-6] [INFO] [1796092573.924499998] [controller_server]: getting goal checker plugins..
+[controller_server-6] [INFO] [1796092573.924522146] [controller_server]: Controller frequency set to 15.0000Hz
+[controller_server-6] [INFO] [1796092573.924567831] [local_costmap.local_costmap]: Configuring
+[controller_server-6] [INFO] [1796092573.958376896] [local_costmap.local_costmap]: Using plugin "obstacle_layer"
+[controller_server-6] [INFO] [1796092573.966386640] [local_costmap.local_costmap]: Subscribed to Topics: scan
+[controller_server-6] [INFO] [1796092573.979369115] [local_costmap.local_costmap]: Initialized plugin "obstacle_layer"
+[controller_server-6] [INFO] [1796092573.979475967] [local_costmap.local_costmap]: Using plugin "inflation_layer"
+[controller_server-6] [INFO] [1796092573.979755170] [local_costmap.local_costmap]: Initialized plugin "inflation_layer"
+[controller_server-6] [INFO] [1796092574.077534948] [controller_server]: Created progress_checker : progress_checker of type nav2_controller::SimpleProgressChecker
+[controller_server-6] [INFO] [1796092574.077715170] [controller_server]: Controller Server has progress_checker  progress checkers available.
+[controller_server-6] [INFO] [1796092574.078479131] [controller_server]: Created goal checker : goal_checker of type nav2_controller::SimpleGoalChecker
+[controller_server-6] [INFO] [1796092574.078714742] [controller_server]: Created goal checker : explore_goal_checker of type nav2_controller::SimpleGoalChecker
+[controller_server-6] [INFO] [1796092574.078848853] [controller_server]: Created goal checker : home_goal_checker of type nav2_controller::SimpleGoalChecker
+[controller_server-6] [INFO] [1796092574.078911520] [controller_server]: Controller Server has goal_checker explore_goal_checker home_goal_checker  goal checkers available.
+[controller_server-6] [INFO] [1796092574.080951534] [controller_server]: Created controller : FollowPath of type nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092574.090527516] [controller_server]: Created controller : HomeFollowPath of type nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092574.097087856] [controller_server]: Controller Server has FollowPath HomeFollowPath  controllers available.
+[lifecycle_manager-11] [INFO] [1796092574.129674313] [lifecycle_manager_nav]: [34m[1mConfiguring behavior_server[0m[0m
+[behavior_server-7] [INFO] [1796092574.136937651] [behavior_server]: Configuring
+[behavior_server-7] [INFO] [1796092574.146829503] [behavior_server]: Creating behavior plugin spin of type nav2_behaviors::Spin
+[behavior_server-7] [INFO] [1796092574.150477737] [behavior_server]: Creating behavior plugin backup of type nav2_behaviors::BackUp
+[behavior_server-7] [INFO] [1796092574.152242641] [behavior_server]: Creating behavior plugin wait of type nav2_behaviors::Wait
+[behavior_server-7] [INFO] [1796092574.179796589] [behavior_server]: Configuring spin
+[behavior_server-7] [INFO] [1796092574.228024869] [behavior_server]: Configuring backup
+[behavior_server-7] [INFO] [1796092574.251641935] [behavior_server]: Configuring wait
+[lifecycle_manager-11] [INFO] [1796092574.281215324] [lifecycle_manager_nav]: [34m[1mConfiguring velocity_smoother[0m[0m
+[velocity_smoother-8] [INFO] [1796092574.283693968] [velocity_smoother]: Configuring velocity smoother
+[lifecycle_manager-11] [INFO] [1796092574.310900676] [lifecycle_manager_nav]: [34m[1mConfiguring collision_monitor[0m[0m
+[collision_monitor-9] [INFO] [1796092574.315628315] [collision_monitor]: Configuring
+[collision_monitor-9] [INFO] [1796092574.344093391] [collision_monitor]: [scan]: Creating Scan
+[collision_monitor-9] [INFO] [1796092574.355658166] [collision_monitor]: [StopZone]: Creating Polygon
+[collision_monitor-9] [INFO] [1796092574.355724795] [collision_monitor]: [StopZone]: Creating Circle
+[collision_monitor-9] [INFO] [1796092574.356120276] [collision_monitor]: [FootprintApproach]: Creating Polygon
+[collision_monitor-9] [INFO] [1796092574.356486923] [collision_monitor]: [FootprintApproach]: Polygon points are not defined. Using dynamic subscription instead.
+[collision_monitor-9] [INFO] [1796092574.356865404] [collision_monitor]: [FootprintApproach]: Making footprint subscriber on /local_costmap/published_footprint topic
+[lifecycle_manager-11] [INFO] [1796092574.404621463] [lifecycle_manager_nav]: [34m[1mConfiguring bt_navigator[0m[0m
+[bt_navigator-10] [INFO] [1796092574.409419491] [bt_navigator]: Configuring
+[bt_navigator-10] [INFO] [1796092574.451673855] [bt_navigator]: Creating navigator id navigate_to_pose of type nav2_bt_navigator::NavigateToPoseNavigator
+[bt_navigator-10] [WARN] [1796092574.481227430] [bt_navigator]: error_code_name_prefixes parameters were not set. Using default values of: assisted_teleop backup compute_path dock_robot drive_on_heading follow_path nav_thru_poses nav_to_pose spin undock_robot wait
+[bt_navigator-10] Make sure these match your BT and there are not other sources of error codes youreported to your application
+[lifecycle_manager-11] [INFO] [1796092574.891077936] [lifecycle_manager_nav]: [34m[1mActivating planner_server[0m[0m
+[planner_server-5] [INFO] [1796092574.895054003] [planner_server]: Activating
+[planner_server-5] [INFO] [1796092574.895163373] [global_costmap.global_costmap]: Activating
+[planner_server-5] [INFO] [1796092574.895187114] [global_costmap.global_costmap]: Checking transform
+[planner_server-5] [INFO] [1796092574.895258799] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[frontier_explorer-12] [INFO] [1796092575.161622212] [frontier_explorer]: Waiting for a fresh live /map
+[planner_server-5] [INFO] [1796092575.395319356] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[robot_hardware-1] Sensor-axis gyro bias (deg/s): -2.442, +1.196, +0.869
+[planner_server-5] [INFO] [1796092575.898616782] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[async_slam_toolbox_node-4] [INFO] [1796092576.342853961] [slam_toolbox]: Message Filter dropping message: frame 'laser' at time 1796092576.062 for reason 'discarding message because the queue is full'
+[planner_server-5] [INFO] [1796092576.395306700] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[planner_server-5] [INFO] [1796092576.895303615] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[planner_server-5] [INFO] [1796092577.395306899] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[robot_hardware-1] Nav2 mode: waiting for TwistStamped on /hardware_demo/nav_cmd_vel; Ctrl+C stops motors.
+[robot_hardware-1] Waiting for measured wheel speed and fresh EKF output...
+[planner_server-5] [INFO] [1796092577.895297224] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[robot_hardware-1] Waiting for measured wheel speed and fresh EKF output...
+[planner_server-5] [INFO] [1796092578.395339083] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Invalid frame ID "map" passed to canTransform argument target_frame - frame does not exist
+[robot_hardware-1] READY: travel and heading zeroed at the first fresh EKF sample.
+[robot_hardware-1] Positive heading = counterclockwise; position axes are relative to startup.
+[async_slam_toolbox_node-4] [WARN] [1796092578.596200108] [slam_toolbox]: minimum laser range setting (0.0 m) exceeds the capabilities of the used Lidar (0.1 m)
+[async_slam_toolbox_node-4] [WARN] [1796092578.596322812] [slam_toolbox]: maximum laser range setting (20.0 m) exceeds the capabilities of the used Lidar (12.0 m)
+[async_slam_toolbox_node-4] Registering sensor: [Custom Described Lidar]
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=+0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [INFO] [1796092578.895725779] [global_costmap.global_costmap]: Timed out waiting for transform from base_link to map to become available, tf error: Lookup would require extrapolation into the past.  Requested time 1796092578.852595 but the earliest data is at time 1796092578.854743, when looking up transform from frame [base_link] to frame [map]
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [INFO] [1796092579.395591529] [global_costmap.global_costmap]: start
+[planner_server-5] [INFO] [1796092579.447782793] [planner_server]: Activating plugin GridBased of type NavfnPlanner
+[planner_server-5] [INFO] [1796092579.452151619] [planner_server]: Creating bond (planner_server) to lifecycle manager.
+[planner_server-5] [INFO] [1796092579.489536557] [global_costmap.global_costmap]: StaticLayer: Resizing costmap to 122 X 75 at 0.020000 m/pix
+[lifecycle_manager-11] [INFO] [1796092579.574506562] [lifecycle_manager_nav]: Server planner_server connected with bond.
+[lifecycle_manager-11] [INFO] [1796092579.574576858] [lifecycle_manager_nav]: [34m[1mActivating controller_server[0m[0m
+[controller_server-6] [INFO] [1796092579.575108635] [controller_server]: Activating
+[controller_server-6] [INFO] [1796092579.575187765] [local_costmap.local_costmap]: Activating
+[controller_server-6] [INFO] [1796092579.575215357] [local_costmap.local_costmap]: Checking transform
+[controller_server-6] [INFO] [1796092579.575449061] [local_costmap.local_costmap]: start
+[frontier_explorer-12] [INFO] [1796092579.621990427] [frontier_explorer]: Waiting for active Nav2
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[controller_server-6] [INFO] [1796092579.779108737] [controller_server]: Activating controller: HomeFollowPath of type regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092579.779177700] [controller_server]: Activating controller: FollowPath of type regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092579.779215904] [controller_server]: Creating bond (controller_server) to lifecycle manager.
+[lifecycle_manager-11] [INFO] [1796092579.893192528] [lifecycle_manager_nav]: Server controller_server connected with bond.
+[lifecycle_manager-11] [INFO] [1796092579.893265046] [lifecycle_manager_nav]: [34m[1mActivating behavior_server[0m[0m
+[behavior_server-7] [INFO] [1796092579.893796138] [behavior_server]: Activating
+[behavior_server-7] [INFO] [1796092579.893844971] [behavior_server]: Activating spin
+[behavior_server-7] [INFO] [1796092579.893870952] [behavior_server]: Activating backup
+[behavior_server-7] [INFO] [1796092579.893892026] [behavior_server]: Activating wait
+[behavior_server-7] [INFO] [1796092579.893923712] [behavior_server]: Creating bond (behavior_server) to lifecycle manager.
+[lifecycle_manager-11] [INFO] [1796092580.013707196] [lifecycle_manager_nav]: Server behavior_server connected with bond.
+[lifecycle_manager-11] [INFO] [1796092580.013785548] [lifecycle_manager_nav]: [34m[1mActivating velocity_smoother[0m[0m
+[velocity_smoother-8] [INFO] [1796092580.014464306] [velocity_smoother]: Activating
+[velocity_smoother-8] [INFO] [1796092580.014566639] [velocity_smoother]: Creating bond (velocity_smoother) to lifecycle manager.
+[lifecycle_manager-11] [INFO] [1796092580.131153689] [lifecycle_manager_nav]: Server velocity_smoother connected with bond.
+[lifecycle_manager-11] [INFO] [1796092580.131256374] [lifecycle_manager_nav]: [34m[1mActivating collision_monitor[0m[0m
+[collision_monitor-9] [INFO] [1796092580.132301298] [collision_monitor]: Activating
+[collision_monitor-9] [INFO] [1796092580.132402909] [collision_monitor]: Creating bond (collision_monitor) to lifecycle manager.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=+0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[lifecycle_manager-11] [INFO] [1796092580.248567052] [lifecycle_manager_nav]: Server collision_monitor connected with bond.
+[lifecycle_manager-11] [INFO] [1796092580.248638886] [lifecycle_manager_nav]: [34m[1mActivating bt_navigator[0m[0m
+[bt_navigator-10] [INFO] [1796092580.249784347] [bt_navigator]: Activating
+[bt_navigator-10] [INFO] [1796092580.418981403] [bt_navigator]: Creating bond (bt_navigator) to lifecycle manager.
+[lifecycle_manager-11] [INFO] [1796092580.559945561] [lifecycle_manager_nav]: Server bt_navigator connected with bond.
+[lifecycle_manager-11] [INFO] [1796092580.560068561] [lifecycle_manager_nav]: [34m[1mManaged nodes are active[0m[0m
+[lifecycle_manager-11] [INFO] [1796092580.560101672] [lifecycle_manager_nav]: [34m[1mCreating bond timer...[0m[0m
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[frontier_explorer-12] [INFO] [1796092580.882319237] [frontier_explorer]: Saved starting pose: x=0.00, y=0.00, yaw=0.0 deg
+[frontier_explorer-12] [INFO] [1796092580.884818566] [frontier_explorer]: Exploring toward map (0.68, -0.05) m
+[bt_navigator-10] [INFO] [1796092581.124458678] [bt_navigator]: Begin navigating from current location (0.00, 0.00) to (0.68, -0.05)
+[planner_server-5] [INFO] [1796092581.127699303] [planner_server]: Computing path to goal.
+[planner_server-5] [WARN] [1796092581.128249821] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092581.128312598] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[planner_server-5] [INFO] [1796092581.145251349] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092581.146485569] [planner_server]: Computing path to goal.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=+0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092581.406836005] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092581.406918505] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[controller_server-6] [INFO] [1796092581.425010550] [local_costmap.local_costmap]: Received request to clear entirely the local_costmap
+[planner_server-5] [INFO] [1796092581.425552697] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092581.427293009] [planner_server]: Computing path to goal.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=+0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092581.907616501] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092581.907696038] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[planner_server-5] [INFO] [1796092581.925139954] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092581.926160804] [planner_server]: Computing path to goal.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=+0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092582.406484460] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092582.406565071] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[behavior_server-7] [INFO] [1796092582.425259005] [behavior_server]: Running wait
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=+0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=+0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=+0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[behavior_server-7] [INFO] [1796092587.425538230] [behavior_server]: wait completed successfully
+[planner_server-5] [INFO] [1796092587.445603258] [planner_server]: Computing path to goal.
+[planner_server-5] [WARN] [1796092587.445851109] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092587.445880461] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[planner_server-5] [INFO] [1796092587.454929153] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092587.455832448] [planner_server]: Computing path to goal.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092587.906211498] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092587.906320776] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[behavior_server-7] [INFO] [1796092587.925463638] [behavior_server]: Running backup
+[behavior_server-7] [WARN] [1796092587.926152378] [behavior_server]: Collision Ahead - Exiting DriveOnHeading
+[behavior_server-7] [WARN] [1796092587.926208878] [behavior_server]: backup failed:Collision Ahead - Exiting DriveOnHeading
+[behavior_server-7] [WARN] [1796092587.926238434] [behavior_server]: [backup] [ActionServer] Aborting handle. error_code:714, error_msg:'backup failed:Collision Ahead - Exiting DriveOnHeading'.
+[controller_server-6] [INFO] [1796092587.944857167] [local_costmap.local_costmap]: Received request to clear entirely the local_costmap
+[planner_server-5] [INFO] [1796092587.945350945] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092587.946636461] [planner_server]: Computing path to goal.
+[collision_monitor-9] [INFO] [1796092587.996232856] [collision_monitor]: Robot to stop due to StopZone polygon
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092588.406944032] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092588.407030587] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[planner_server-5] [INFO] [1796092588.424696434] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092588.425514063] [planner_server]: Computing path to goal.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092588.905885720] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092588.905980534] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[behavior_server-7] [INFO] [1796092588.924851065] [behavior_server]: Running wait
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[frontier_explorer-12] /home/swarm1/Documents/swarm-mono/src/wheel_ekf_demo/frontier_explorer.py:574: DeprecationWarning: Deprecated in favor of :py:classmethod:RcutilsLogger.warning:.
+[frontier_explorer-12]   self.get_logger().warn(f"Canceling goal: {reason}")
+[frontier_explorer-12] [WARN] [1796092591.122598060] [frontier_explorer]: Canceling goal: repeated Collision Monitor stops
+[bt_navigator-10] [ERROR] [1796092591.145464532] [bt_navigator_navigate_to_pose_rclcpp_node]: Failed to get result for wait in node halt!
+[bt_navigator-10] [WARN] [1796092591.145837939] [bt_navigator]: NavigateToPoseNavigator::goalCompleted error 208:GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000".
+[bt_navigator-10] [INFO] [1796092591.145885032] [bt_navigator]: [navigate_to_pose] [ActionServer] Client requested to cancel the goal. Cancelling.
+[bt_navigator-10] [INFO] [1796092591.146305216] [bt_navigator]: Goal canceled
+[behavior_server-7] [INFO] [1796092591.225023806] [behavior_server]: Canceling wait
+[behavior_server-7] [INFO] [1796092591.225205546] [behavior_server]: [wait] [ActionServer] Client requested to cancel the goal. Cancelling.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[frontier_explorer-12] [INFO] [1796092591.371865756] [frontier_explorer]: Navigation interrupted (status=5, error=208): GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000". No frontier excluded; retry after 1 s when navigation data is fresh.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[frontier_explorer-12] [INFO] [1796092592.621922012] [frontier_explorer]: Waiting for active Nav2
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[frontier_explorer-12] [INFO] [1796092592.877866745] [frontier_explorer]: Exploring toward map (0.68, -0.05) m
+[bt_navigator-10] [INFO] [1796092592.880724205] [bt_navigator]: Begin navigating from current location (0.00, 0.00) to (0.68, -0.05)
+[planner_server-5] [INFO] [1796092592.881895722] [planner_server]: Computing path to goal.
+[planner_server-5] [WARN] [1796092592.882207907] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092592.882254870] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[planner_server-5] [INFO] [1796092592.890876230] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092592.891570692] [planner_server]: Computing path to goal.
+[planner_server-5] [WARN] [1796092592.901915939] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092592.902036976] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[controller_server-6] [INFO] [1796092592.920570917] [local_costmap.local_costmap]: Received request to clear entirely the local_costmap
+[planner_server-5] [INFO] [1796092592.921115379] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092592.922377174] [planner_server]: Computing path to goal.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092593.402792601] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092593.402904712] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[planner_server-5] [INFO] [1796092593.421063654] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092593.421990227] [planner_server]: Computing path to goal.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092593.902358305] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092593.902439138] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[behavior_server-7] [INFO] [1796092593.920943302] [behavior_server]: Running wait
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[frontier_explorer-12] [WARN] [1796092596.121850189] [frontier_explorer]: Canceling goal: repeated Collision Monitor stops
+[bt_navigator-10] [ERROR] [1796092596.150945215] [bt_navigator_navigate_to_pose_rclcpp_node]: Failed to get result for wait in node halt!
+[bt_navigator-10] [WARN] [1796092596.151164677] [bt_navigator]: NavigateToPoseNavigator::goalCompleted error 208:GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000".
+[bt_navigator-10] [INFO] [1796092596.151201455] [bt_navigator]: [navigate_to_pose] [ActionServer] Client requested to cancel the goal. Cancelling.
+[bt_navigator-10] [INFO] [1796092596.151425733] [bt_navigator]: Goal canceled
+[behavior_server-7] [INFO] [1796092596.221136252] [behavior_server]: Canceling wait
+[behavior_server-7] [INFO] [1796092596.221322345] [behavior_server]: [wait] [ActionServer] Client requested to cancel the goal. Cancelling.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[frontier_explorer-12] [INFO] [1796092596.371704855] [frontier_explorer]: Navigation interrupted (status=5, error=208): GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000". No frontier excluded; retry after 1 s when navigation data is fresh.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[frontier_explorer-12] [INFO] [1796092597.621968406] [frontier_explorer]: Waiting for active Nav2
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[frontier_explorer-12] [INFO] [1796092597.873549634] [frontier_explorer]: Exploring toward map (0.68, -0.05) m
+[bt_navigator-10] [INFO] [1796092597.875327743] [bt_navigator]: Begin navigating from current location (0.00, 0.00) to (0.68, -0.05)
+[planner_server-5] [INFO] [1796092597.876797871] [planner_server]: Computing path to goal.
+[planner_server-5] [WARN] [1796092597.877136019] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092597.877189926] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[planner_server-5] [INFO] [1796092597.896908610] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092597.899469978] [planner_server]: Computing path to goal.
+[planner_server-5] [WARN] [1796092597.909883338] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092597.909972856] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[controller_server-6] [INFO] [1796092597.925512581] [local_costmap.local_costmap]: Received request to clear entirely the local_costmap
+[planner_server-5] [INFO] [1796092597.926064895] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092597.927455950] [planner_server]: Computing path to goal.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092598.407776276] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092598.407860813] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[planner_server-5] [INFO] [1796092598.425483407] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092598.426504887] [planner_server]: Computing path to goal.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092598.906844623] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092598.906929512] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[behavior_server-7] [INFO] [1796092598.926164715] [behavior_server]: Running wait
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[frontier_explorer-12] [WARN] [1796092600.876647929] [frontier_explorer]: Canceling goal: repeated Collision Monitor stops
+[bt_navigator-10] [ERROR] [1796092600.906265013] [bt_navigator_navigate_to_pose_rclcpp_node]: Failed to get result for wait in node halt!
+[bt_navigator-10] [WARN] [1796092600.906478161] [bt_navigator]: NavigateToPoseNavigator::goalCompleted error 208:GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000".
+[bt_navigator-10] [INFO] [1796092600.906514420] [bt_navigator]: [navigate_to_pose] [ActionServer] Client requested to cancel the goal. Cancelling.
+[bt_navigator-10] [INFO] [1796092600.906743605] [bt_navigator]: Goal canceled
+[behavior_server-7] [INFO] [1796092600.926319958] [behavior_server]: Canceling wait
+[behavior_server-7] [INFO] [1796092600.926496125] [behavior_server]: [wait] [ActionServer] Client requested to cancel the goal. Cancelling.
+[frontier_explorer-12] [INFO] [1796092601.121550341] [frontier_explorer]: Navigation interrupted (status=5, error=208): GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000". No frontier excluded; retry after 1 s when navigation data is fresh.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[frontier_explorer-12] [INFO] [1796092602.372204170] [frontier_explorer]: Waiting for active Nav2
+[frontier_explorer-12] [INFO] [1796092602.623964293] [frontier_explorer]: Exploring toward map (0.68, -0.05) m
+[bt_navigator-10] [INFO] [1796092602.625517680] [bt_navigator]: Begin navigating from current location (0.00, 0.00) to (0.68, -0.05)
+[planner_server-5] [INFO] [1796092602.626521439] [planner_server]: Computing path to goal.
+[planner_server-5] [WARN] [1796092602.626885864] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092602.626932216] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[planner_server-5] [INFO] [1796092602.636102412] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092602.636874782] [planner_server]: Computing path to goal.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092602.907188889] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092602.907267926] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[controller_server-6] [INFO] [1796092602.925371151] [local_costmap.local_costmap]: Received request to clear entirely the local_costmap
+[planner_server-5] [INFO] [1796092602.925865391] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092602.927393687] [planner_server]: Computing path to goal.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092603.407719316] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092603.407797501] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[planner_server-5] [INFO] [1796092603.425337376] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092603.426126690] [planner_server]: Computing path to goal.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092603.906457544] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092603.906539544] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[behavior_server-7] [INFO] [1796092603.925746547] [behavior_server]: Running wait
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[frontier_explorer-12] [WARN] [1796092605.622116199] [frontier_explorer]: Canceling goal: repeated Collision Monitor stops
+[behavior_server-7] [INFO] [1796092605.625952919] [behavior_server]: Canceling wait
+[behavior_server-7] [INFO] [1796092605.626090881] [behavior_server]: [wait] [ActionServer] Client requested to cancel the goal. Cancelling.
+[bt_navigator-10] [WARN] [1796092605.626503140] [bt_navigator]: NavigateToPoseNavigator::goalCompleted error 208:GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000".
+[bt_navigator-10] [INFO] [1796092605.626570214] [bt_navigator]: [navigate_to_pose] [ActionServer] Client requested to cancel the goal. Cancelling.
+[bt_navigator-10] [INFO] [1796092605.626790214] [bt_navigator]: Goal canceled
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[frontier_explorer-12] [INFO] [1796092605.871585552] [frontier_explorer]: Navigation interrupted (status=5, error=208): GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000". No frontier excluded; retry after 1 s when navigation data is fresh.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[frontier_explorer-12] [INFO] [1796092606.876255189] [frontier_explorer]: Waiting for active Nav2
+[frontier_explorer-12] [INFO] [1796092607.123913147] [frontier_explorer]: Exploring toward map (0.68, -0.05) m
+[bt_navigator-10] [INFO] [1796092607.126034794] [bt_navigator]: Begin navigating from current location (0.00, 0.00) to (0.68, -0.05)
+[planner_server-5] [INFO] [1796092607.127814793] [planner_server]: Computing path to goal.
+[planner_server-5] [WARN] [1796092607.128126385] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092607.128176867] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[planner_server-5] [INFO] [1796092607.146201817] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092607.146957298] [planner_server]: Computing path to goal.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092607.407291919] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092607.407376345] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[controller_server-6] [INFO] [1796092607.426474239] [local_costmap.local_costmap]: Received request to clear entirely the local_costmap
+[planner_server-5] [INFO] [1796092607.427166683] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092607.429695867] [planner_server]: Computing path to goal.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092607.900085771] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092607.900181864] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[planner_server-5] [INFO] [1796092607.916670038] [global_costmap.global_costmap]: Received request to clear entirely the global_costmap
+[planner_server-5] [INFO] [1796092607.918806277] [planner_server]: Computing path to goal.
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[planner_server-5] [WARN] [1796092608.399232984] [planner_server]: GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"
+[planner_server-5] [WARN] [1796092608.399330854] [planner_server]: [compute_path_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[behavior_server-7] [INFO] [1796092608.416424214] [behavior_server]: Running wait
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+[robot_hardware-1] dx=+0.000 dy=+0.000 m | displacement=0.000 m travel=0.000 m | yaw=-0.0 deg | wheel L/R=+0.000/-0.000 m/s
+^C[WARNING] [launch]: user interrupted with ctrl-c (SIGINT)
+[lifecycle_manager-11] [INFO] [1796092610.328518536] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[lifecycle_manager-11] [INFO] [1796092610.328653906] [lifecycle_manager_nav]: Running Nav2 LifecycleManager rcl preshutdown (lifecycle_manager_nav)
+[lifecycle_manager-11] [INFO] [1796092610.328741888] [lifecycle_manager_nav]: [34m[1mTerminating bond timer...[0m[0m
+[INFO] [static_transform_publisher-2]: process has finished cleanly [pid 6267]
+[INFO] [collision_monitor-9]: process has finished cleanly [pid 6274]
+[INFO] [sllidar_node-3]: process has finished cleanly [pid 6268]
+[INFO] [velocity_smoother-8]: process has finished cleanly [pid 6273]
+[bt_navigator-10] [INFO] [1796092610.328953295] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[bt_navigator-10] [INFO] [1796092610.329089591] [bt_navigator]: Running Nav2 LifecycleNode rcl preshutdown (bt_navigator)
+[bt_navigator-10] [INFO] [1796092610.329234295] [bt_navigator]: Deactivating
+[bt_navigator-10] [WARN] [1796092610.329275943] [bt_navigator]: [navigate_to_pose] [ActionServer] Requested to deactivate server but goal is still executing. Should check if action server is running before deactivating.
+[behavior_server-7] [INFO] [1796092610.329409425] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[behavior_server-7] [INFO] [1796092610.329542832] [behavior_server]: Running Nav2 LifecycleNode rcl preshutdown (behavior_server)
+[behavior_server-7] [INFO] [1796092610.329648295] [behavior_server]: Deactivating
+[behavior_server-7] [WARN] [1796092610.329703091] [behavior_server]: [wait] [ActionServer] Requested to deactivate server but goal is still executing. Should check if action server is running before deactivating.
+[planner_server-5] [INFO] [1796092610.329453536] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[planner_server-5] [INFO] [1796092610.329543480] [planner_server]: Running Nav2 LifecycleNode rcl preshutdown (planner_server)
+[planner_server-5] [INFO] [1796092610.329649498] [planner_server]: Deactivating
+[planner_server-5] [INFO] [1796092610.329722573] [global_costmap.global_costmap]: Deactivating
+[velocity_smoother-8] [INFO] [1796092610.330130406] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[velocity_smoother-8] [INFO] [1796092610.330273794] [velocity_smoother]: Running Nav2 LifecycleNode rcl preshutdown (velocity_smoother)
+[velocity_smoother-8] [INFO] [1796092610.330411646] [velocity_smoother]: Deactivating
+[velocity_smoother-8] [INFO] [1796092610.330465813] [velocity_smoother]: Destroying bond (velocity_smoother) to lifecycle manager.
+[controller_server-6] [INFO] [1796092610.330868201] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[controller_server-6] [INFO] [1796092610.331042016] [controller_server]: Running Nav2 LifecycleNode rcl preshutdown (controller_server)
+[controller_server-6] [INFO] [1796092610.331166664] [controller_server]: Deactivating
+[controller_server-6] [INFO] [1796092610.331208498] [controller_server]: Deactivating controller: HomeFollowPath of type regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092610.331238220] [controller_server]: Deactivating controller: FollowPath of type regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092610.331283461] [local_costmap.local_costmap]: Deactivating
+[collision_monitor-9] [INFO] [1796092610.332249404] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[collision_monitor-9] [INFO] [1796092610.332432608] [collision_monitor]: Running Nav2 LifecycleNode rcl preshutdown (collision_monitor)
+[collision_monitor-9] [INFO] [1796092610.332566941] [collision_monitor]: Deactivating
+[collision_monitor-9] [INFO] [1796092610.332614497] [collision_monitor]: Destroying bond (collision_monitor) to lifecycle manager.
+[collision_monitor-9] [INFO] [1796092610.354212540] [collision_monitor]: Cleaning up
+[collision_monitor-9] [INFO] [1796092610.354324243] [collision_monitor]: [StopZone]: Destroying Circle
+[collision_monitor-9] [INFO] [1796092610.355848224] [collision_monitor]: [StopZone]: Destroying Polygon
+[collision_monitor-9] [INFO] [1796092610.355888854] [collision_monitor]: [FootprintApproach]: Destroying Polygon
+[collision_monitor-9] [INFO] [1796092610.355911372] [collision_monitor]: [scan]: Destroying Scan
+[collision_monitor-9] [INFO] [1796092610.422704982] [collision_monitor]: Destroying bond (collision_monitor) to lifecycle manager.
+[collision_monitor-9] [INFO] [1796092610.545232151] [collision_monitor]: Destroying
+[collision_monitor-9] [WARN] [1796092610.545312299] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[async_slam_toolbox_node-4] [INFO] [1796092610.333179515] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[async_slam_toolbox_node-4] [WARN] [1796092610.761223507] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(3) in destructor
+[static_transform_publisher-2] [INFO] [1796092610.335049625] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[async_slam_toolbox_node-4] Unregistering sensor: Custom Described Lidar
+[velocity_smoother-8] [INFO] [1796092610.361043980] [velocity_smoother]: Cleaning up
+[velocity_smoother-8] [INFO] [1796092610.361134091] [velocity_smoother]: Destroying bond (velocity_smoother) to lifecycle manager.
+[velocity_smoother-8] [INFO] [1796092610.428419830] [velocity_smoother]: Destroying
+[velocity_smoother-8] [WARN] [1796092610.428478737] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[bt_navigator-10] [ERROR] [1796092610.371261252] [bt_navigator_navigate_to_pose_rclcpp_node]: Failed to get result for wait in node halt!
+[bt_navigator-10] [WARN] [1796092610.371622493] [bt_navigator]: NavigateToPoseNavigator::goalCompleted error 208:GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000".
+[bt_navigator-10] [WARN] [1796092610.371713344] [bt_navigator]: [navigate_to_pose] [ActionServer] Aborting handle. error_code:208, error_msg:'GridBasedplugin failed to plan from (0.00, 0.00) to (0.68, -0.05): "Failed to create plan with tolerance of: 0.050000"'.
+[bt_navigator-10] [INFO] [1796092610.372034678] [bt_navigator]: Goal canceled
+[bt_navigator-10] [WARN] [1796092610.372096492] [bt_navigator]: [navigate_to_pose] [ActionServer] Stopping the thread per request.
+[bt_navigator-10] [INFO] [1796092610.372237307] [bt_navigator]: Destroying bond (bt_navigator) to lifecycle manager.
+[bt_navigator-10] [INFO] [1796092610.383860782] [bt_navigator]: Cleaning up
+[bt_navigator-10] [INFO] [1796092610.940503848] [bt_navigator]: Completed Cleaning up
+[bt_navigator-10] [INFO] [1796092610.940651477] [bt_navigator]: Destroying bond (bt_navigator) to lifecycle manager.
+[bt_navigator-10] [INFO] [1796092610.957879338] [bt_navigator]: Destroying
+[bt_navigator-10] [WARN] [1796092610.957936690] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[controller_server-6] [INFO] [1796092610.379030322] [controller_server]: Destroying bond (controller_server) to lifecycle manager.
+[controller_server-6] [INFO] [1796092610.392788332] [controller_server]: Cleaning up
+[controller_server-6] [INFO] [1796092610.392870906] [controller_server]: Cleaning up controller: HomeFollowPath of type regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092610.393012388] [controller_server]: Cleaning up controller: FollowPath of type regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-6] [INFO] [1796092610.393185332] [local_costmap.local_costmap]: Cleaning up
+[controller_server-6] [INFO] [1796092610.887804823] [controller_server]: Destroying bond (controller_server) to lifecycle manager.
+[controller_server-6] [INFO] [1796092610.915796825] [local_costmap.local_costmap]: Destroying
+[controller_server-6] [WARN] [1796092610.915908177] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[controller_server-6] [INFO] [1796092610.957309060] [controller_server]: Destroying
+[controller_server-6] [WARN] [1796092610.957348264] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[planner_server-5] [INFO] [1796092610.399351884] [planner_server]: Deactivating plugin GridBased of type NavfnPlanner
+[planner_server-5] [INFO] [1796092610.399450328] [planner_server]: Destroying bond (planner_server) to lifecycle manager.
+[planner_server-5] [INFO] [1796092610.422396537] [planner_server]: Cleaning up
+[planner_server-5] [INFO] [1796092610.714951886] [global_costmap.global_costmap]: Cleaning up
+[planner_server-5] [INFO] [1796092610.762525673] [planner_server]: Cleaning up plugin GridBased of type NavfnPlanner
+[planner_server-5] [INFO] [1796092610.763151803] [planner_server]: Destroying plugin GridBased of type NavfnPlanner
+[planner_server-5] [INFO] [1796092610.903681128] [planner_server]: Destroying bond (planner_server) to lifecycle manager.
+[planner_server-5] [INFO] [1796092610.922942617] [global_costmap.global_costmap]: Destroying
+[planner_server-5] [WARN] [1796092610.923065988] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[planner_server-5] [INFO] [1796092610.960667058] [planner_server]: Destroying
+[planner_server-5] [WARN] [1796092610.960705151] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[behavior_server-7] [INFO] [1796092610.417141596] [behavior_server]: Canceling wait
+[behavior_server-7] [WARN] [1796092610.417294022] [LifecyclePublisher]: Trying to publish message on the topic '/nav2_cmd_vel', but the publisher is not activated
+[behavior_server-7] [INFO] [1796092610.417320707] [behavior_server]: [wait] [ActionServer] Client requested to cancel the goal. Cancelling.
+[behavior_server-7] [WARN] [1796092610.417584003] [behavior_server]: [wait] [ActionServer] Stopping the thread per request.
+[behavior_server-7] [INFO] [1796092610.420057465] [behavior_server]: Destroying bond (behavior_server) to lifecycle manager.
+[behavior_server-7] [INFO] [1796092610.440773638] [behavior_server]: Cleaning up
+[behavior_server-7] [INFO] [1796092610.468845084] [behavior_server]: Destroying bond (behavior_server) to lifecycle manager.
+[behavior_server-7] [INFO] [1796092610.772531242] [behavior_server]: Destroying
+[behavior_server-7] [WARN] [1796092610.772612019] [rclcpp_lifecycle]: LifecycleNode is not shut down: Node still in state(1) in destructor
+[sllidar_node-3] [INFO] [1796092610.431776421] [sllidar_node]: Stop motor
+[lifecycle_manager-11] [INFO] [1796092610.764260765] [lifecycle_manager_nav]: Destroying lifecycle_manager_nav
+[INFO] [lifecycle_manager-11]: process has finished cleanly [pid 6278]
+[INFO] [behavior_server-7]: process has finished cleanly [pid 6272]
+[INFO] [async_slam_toolbox_node-4]: process has finished cleanly [pid 6269]
+[INFO] [frontier_explorer-12]: process has finished cleanly [pid 6279]
+[ERROR] [launch]: Caught exception in launch (see debug for traceback): Cannot shutdown a ROS adapter that is not running
+[robot_hardware-1] Stopped.
+[INFO] [controller_server-6]: process has finished cleanly [pid 6271]
+[INFO] [planner_server-5]: process has finished cleanly [pid 6270]
+[INFO] [bt_navigator-10]: process has finished cleanly [pid 6277]
+[INFO] [robot_hardware-1]: process has finished cleanly [pid 6266]
+[ERROR] [launch]: Caught exception in launch (see debug for traceback): Cannot shutdown a ROS adapter that is not running
+[?2004h]0;swarm1@swarm1: ~/Documents/swarm-mono[01;32mswarm1@swarm1[00m:[01;34m~/Documents/swarm-mono[00m$ 
+[?2004l[?2004h]0;swarm1@swarm1: ~/Documents/swarm-mono[01;32mswarm1@swarm1[00m:[01;34m~/Documents/swarm-mono[00m$ exit
+[?2004lexit
+
+Script done on 2026-11-30 21:37:05-05:00 [COMMAND_EXIT_CODE="1"]

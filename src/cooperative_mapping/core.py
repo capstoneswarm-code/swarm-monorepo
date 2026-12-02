@@ -136,7 +136,7 @@ def agreement(target, source, pose, report=None):
                 overlap_cells=min(forward[2], backward[2]))
 
 
-def register(target, source, report=None):
+def _register_features(target, source, report, *, walls):
     """OpenCV SIFT + mutual matches + RANSAC + rigid SE(2) + grid validation.
 
     Returns T_target_from_source, or refuses an ambiguous/weak alignment.
@@ -144,20 +144,21 @@ def register(target, source, report=None):
     """
     import cv2
     cv2.setNumThreads(1)
-    if report is None:
-        report = {}
-
     def features(grid):
         h, w = grid.data.shape
         scale = min(1.0, 1200/max(h, w))
         size = (max(1, round(w*scale)), max(1, round(h*scale)))
-        image = np.where(grid.data < 0, 127, np.where(grid.data >= 65, 0, 255)).astype('uint8')
-        known = (grid.data >= 0).astype('uint8')*255
-        image = cv2.resize(image, size, interpolation=cv2.INTER_NEAREST)
-        known = cv2.resize(known, size, interpolation=cv2.INTER_NEAREST)
-        # Avoid using the artificial known/unknown outline as map features.
-        known = cv2.erode(known, np.ones((9, 9), np.uint8))
-        key, desc = cv2.SIFT_create(nfeatures=3500, contrastThreshold=0.025).detectAndCompute(image, known)
+        if walls:
+            image, roi = wall_features(grid.data)
+            image = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+            roi = cv2.resize(roi, size, interpolation=cv2.INTER_NEAREST)
+        else:
+            image = np.where(grid.data < 0, 127, np.where(grid.data >= 65, 0, 255)).astype('uint8')
+            roi = (grid.data >= 0).astype('uint8')*255
+            image = cv2.resize(image, size, interpolation=cv2.INTER_NEAREST)
+            roi = cv2.resize(roi, size, interpolation=cv2.INTER_NEAREST)
+            roi = cv2.erode(roi, np.ones((9, 9), np.uint8))
+        key, desc = cv2.SIFT_create(nfeatures=3500, contrastThreshold=0.025).detectAndCompute(image, roi)
         if desc is None or len(key) < 20:
             return None
         p = np.asarray([k.pt for k in key])
@@ -213,6 +214,35 @@ def register(target, source, report=None):
     report["reason"] = "Candidate passed geometric checks"
     quality.update(inliers=int(good.sum()), matches=len(matches), median_error_m=float(np.median(residual)))
     return pose, quality
+
+
+def wall_features(data: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Keep occupied contours, including walls bordering unobserved space."""
+    occupied = data >= 65
+    image = np.where(occupied, 0, 255).astype(np.uint8)
+    # Unknown and free are identical here, so SLAM's ray fans and the scan
+    # extent cannot contribute edges. Limit keypoints to actual wall geometry.
+    neighborhood = ndi.maximum_filter(occupied, size=9)
+    return image, neighborhood.astype(np.uint8)*255
+
+
+def register(target: Grid, source: Grid, report: dict | None = None) -> tuple | None:
+    """Try wall-only imagery and the original interior features with the same gates."""
+    attempts = []
+    for walls in (True, False):
+        trace = {"feature_input": "wall contours" if walls else "known-space interior"}
+        result = _register_features(target, source, trace, walls=walls)
+        if result is not None:
+            if report is not None:
+                report.update(trace)
+            return result
+        attempts.append(trace)
+    if report is not None:
+        # Report the most advanced failed candidate, not a later lack of features.
+        report.update(max(attempts, key=lambda t: (
+            "overlap_fraction" in t, "median_error_m" in t,
+            "inliers" in t, t.get("matches", 0))))
+    return None
 
 
 def merge(target, source, pose):

@@ -135,11 +135,49 @@ def guard_backup(tree_path: Path) -> None:
             planner = ET.SubElement(gate, 'Inverter')
             ET.SubElement(planner, 'WouldAPlannerRecoveryHelp', error_code='{compute_path_error_code}')
             ET.SubElement(gate, 'WouldAControllerRecoveryHelp', error_code='{follow_path_error_code}')
+            # In Nav2, 105 means a real FollowPath progress failure. A predicted
+            # collision/no valid control (106) is not permission to back up.
+            ET.SubElement(gate, 'ScriptCondition', code='follow_path_error_code == 105')
             parent.remove(child)
             gate.append(child)
             parent.insert(i, gate)
     ET.indent(tree, space='  ')
     tree.write(tree_path, encoding='unicode')
+
+
+def steer_profile(config: dict, robot: str) -> None:
+    """Help swarm1 clear its measured pivot breakaway threshold."""
+    if robot != 'swarm1':
+        return
+    server = config['controller_server']['ros__parameters']
+    smoother = config['velocity_smoother']['ros__parameters']
+    smoother['max_velocity'][2] = 2.4
+    smoother['min_velocity'][2] = -2.4
+    for name in ('FollowPath', 'HomeFollowPath'):
+        profile = server[name]
+        profile['rotate_to_heading_angular_vel'] = 2.4
+        profile['lookahead_dist'] = min(profile['lookahead_dist'], 0.9)
+
+
+def patch_bridge(source: str, robot: str) -> str:
+    """Only the copied bridge gets pivot headroom; leave serial/stop logic intact."""
+    if robot == 'swarm1':
+        anchor = 'abs(angular) / 2.0'
+        if source.count(anchor) != 1:
+            raise ValueError('Unexpected swarm1 bridge angular limit; inspect robot_demo.py')
+        source = source.replace(anchor, 'abs(angular) / (2.4 if abs(linear) <= 0.02 else 2.0)', 1)
+    probes = (
+        ('            if nav2:\n                self.nav_velocity = NavVelocity',
+         '            if nav2:\n                from geometry_msgs.msg import Vector3Stamped\n                self.wheel_target_pub = self.create_publisher(Vector3Stamped, "wheel_targets", 1)\n                self.wheel_target_next = 0.0\n                self.nav_velocity = NavVelocity'),
+        ('                elif browser is None:',
+         '                    if now >= node.wheel_target_next:\n                        from geometry_msgs.msg import Vector3Stamped\n                        sample = Vector3Stamped()\n                        sample.header.stamp = node.get_clock().now().to_msg()\n                        sample.header.frame_id = "base_link"\n                        sample.vector.x, sample.vector.y = previous_targets\n                        sample.vector.z = config["track_width_m"]\n                        node.wheel_target_pub.publish(sample)\n                        node.wheel_target_next = now + 0.1\n                elif browser is None:'),
+    )
+    for old, new in probes:
+        if source.count(old) != 1:
+            raise ValueError('Unexpected hardware bridge layout; cannot add wheel-target diagnostics')
+        source = source.replace(old, new, 1)
+    compile(source, '<cooperative robot_demo>', 'exec')
+    return source
 
 
 def prepare(root, robot):
@@ -179,7 +217,8 @@ def prepare(root, robot):
         controller = config['controller_server']['ros__parameters'][name]
         controller['desired_linear_vel'] = min(
             controller['desired_linear_vel'], smoothing['max_velocity'][0])
-    # Normalize ONLY behavior-tree path settings, without touching calibration.
+    steer_profile(config, robot)
+    # Normalize behavior-tree paths without touching hardware calibration.
     nav = config['bt_navigator']['ros__parameters']
     for key in ('default_nav_to_pose_bt_xml', 'default_nav_through_poses_bt_xml'):
         if nav.get(key):
@@ -191,6 +230,9 @@ def prepare(root, robot):
     for path in source.iterdir():
         if path.is_file() and path.suffix in ('.py', '.yaml', '.xml', '.sh', '.html') and 'generated' not in path.name:
             shutil.copy2(path, folder/path.name)
+    bridge = folder/'robot_demo.py'
+    if 'class NavVelocity:' in bridge.read_text():
+        bridge.write_text(patch_bridge(bridge.read_text(), robot))
     for name in ('exploration_nav.xml', 'home_nav.xml'):
         if (folder/name).is_file():
             guard_backup(folder/name)
