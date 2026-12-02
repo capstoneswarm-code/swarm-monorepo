@@ -116,6 +116,10 @@ if not mask.any():
             for block in ast.walk(node):
                 if not isinstance(block, ast.If):
                     continue
+                if ast.unparse(block.test) == 'not fresh_map or self.live_pose() is None':
+                    block.test = ast.parse(
+                        'not fresh_map or self.cooperation.active_pose_lost(self.live_pose(), now)',
+                        mode='eval').body
                 for body in (block.body, block.orelse):
                     for i, stmt in enumerate(body):
                         if (isinstance(stmt, ast.Assign) and any(
@@ -129,6 +133,10 @@ if not mask.any():
                 for stmt in condition.body:
                     if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant) and stmt.value.value == 'Reached frontier approach':
                         stmt.value = ast.parse('self.cooperation.reached_message()', mode='eval').body
+            for item in ast.walk(node):
+                if (isinstance(item, ast.Constant)
+                        and item.value == 'No frontier excluded; retry after 1 s when navigation data is fresh.'):
+                    item.value = 'No frontier excluded; retrying on the next usable navigation update.'
         elif node.name == 'publish_frontiers':
             for call in ast.walk(node):
                 if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
@@ -353,6 +361,17 @@ def steer_profile(config: dict, robot: str) -> None:
         profile['lookahead_dist'] = min(profile['lookahead_dist'], 0.9)
 
 
+def align_navigation_frames(config: dict) -> None:
+    """Use one planning frame without changing the LiDAR command gate's odom frame."""
+    local = config['local_costmap']['local_costmap']['ros__parameters']
+    global_map = config['global_costmap']['global_costmap']['ros__parameters']
+    # RPP obtains the robot pose from the rolling costmap. In the path frame
+    # it can use the latest common TF instead of an odom-only pose stamped
+    # newer than the available map TF. Backup checks this same rolling grid.
+    local['global_frame'] = global_map['global_frame']
+    config['behavior_server']['ros__parameters']['local_frame'] = local['global_frame']
+
+
 def reduce_mapping_load(launch: str) -> str:
     """Reduce scan matching and grid work in the cooperative runtime only."""
     anchor = '    params = folder / "slam_mapping.generated.yaml"'
@@ -417,6 +436,7 @@ def prepare(root, robot):
     config_path = source/f'nav2_params_{robot}.yaml'
     config = yaml.safe_load(config_path.read_text())
     config['global_costmap']['global_costmap']['ros__parameters']['static_layer']['map_topic'] = '/swarm/merged_map'
+    align_navigation_frames(config)
     monitor = config['collision_monitor']['ros__parameters']
     if (monitor.get('cmd_vel_out_topic') != '/hardware_demo/nav_cmd_vel'
             or not monitor.get('enable_stamped_cmd_vel') or not monitor.get('enabled')

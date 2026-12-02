@@ -15,6 +15,9 @@ from core import SEPARATION, must_yield, separation_mask
 from retry_selection import ApproachHistory, open_area_goal
 
 
+POSE_LOOKUP_GAP_S = 0.35
+
+
 class Cooperation:
     def __init__(self, node):
         self.node = node
@@ -32,6 +35,7 @@ class Cooperation:
         self.yielding = False
         self.navigation_start = None
         self.no_motion_success = False
+        self.local_pose_missing_since: float | None = None
         self.reposition_visited = deque(maxlen=8)
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.publisher = node.create_publisher(String, '/swarm/reservation', 10)
@@ -76,6 +80,7 @@ class Cooperation:
                      else 'yield' if self.yielding else 'explore')
         self.navigation_start = self.position(getattr(explorer, 'live_pose', lambda: None)())
         self.no_motion_success = False
+        self.local_pose_missing_since = None
         self.token = uuid4().hex
         self.publish()
         if self.kind in ('explore', 'yield') and self.active_peer():
@@ -116,6 +121,7 @@ class Cooperation:
         self.yielding = False
         self.reposition_start = None
         self.pending = None
+        self.local_pose_missing_since = None
         self.goal = self.kind = self.token = None
         self.publish()
 
@@ -178,6 +184,15 @@ class Cooperation:
             return None
         p = pose.transform.translation
         return p.x, p.y
+
+    def active_pose_lost(self, pose: object | None, now: float) -> bool:
+        """Keep the goal on an isolated miss; never supply a cached pose to Nav2."""
+        if pose is not None:
+            self.local_pose_missing_since = None
+            return False
+        if self.local_pose_missing_since is None:
+            self.local_pose_missing_since = now
+        return now - self.local_pose_missing_since >= POSE_LOOKUP_GAP_S
 
     def observe_result(self, explorer, reached: bool, code: int, pose) -> None:
         if self.kind not in ('explore', 'yield'):

@@ -43,12 +43,12 @@ supervise the first run and confirm the displayed alignment before relying on it
 ## Install
 
 1. Stop the old cooperative or standalone launches on both Pis.
-2. Copy `cooperative_mapping_v12.zip` into `~/Downloads` on **both** Pis.
+2. Copy `cooperative_mapping_v13.zip` into `~/Downloads` on **both** Pis.
 3. On each Pi:
 
 ```bash
 cd ~/Documents/swarm-mono
-python3 -m zipfile -e ~/Downloads/cooperative_mapping_v12.zip src/
+python3 -m zipfile -e ~/Downloads/cooperative_mapping_v13.zip src/
 sudo apt install python3-opencv python3-scipy python3-numpy python3-yaml openssh-client
 python3 -m unittest discover -s src/cooperative_mapping -v
 ```
@@ -247,6 +247,17 @@ matching. It requests 10 Hz for the controller. This reduces work in solo
 and shared mode; it does not change how often SLAM publishes TF, local
 obstacle updates, or command freshness checks. The original standalone
 parameters are untouched.
+
+The rolling local costmap and backup checker now use the planner's `map`
+frame. The controller can use the latest common transform rather than asking
+for a `map` transform at the newer odometry timestamp. The local costmap
+still uses live LiDAR; it can now shift with a SLAM loop closure. Collision
+Monitor's scan motion correction still uses `odom`.
+
+The explorer leaves the goal active through brief pose lookup misses. It
+still cancels for sustained pose loss, a stale map, repeated Collision Monitor
+stops, or a goal timeout. Missing pose data is never replaced with a cached
+steering command. Peer collision checks and reservations still apply.
 
 If a Pi has no local map, start with `--no-explore` and capture the launch
 output with `2>&1 | tee /tmp/swarm-start.log`. Check the first error from

@@ -274,7 +274,16 @@ def main():
 global_costmap:
   global_costmap:
     ros__parameters:
+      global_frame: map
       static_layer: {map_topic: /map}
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      global_frame: odom
+      rolling_window: true
+behavior_server:
+  ros__parameters:
+    local_frame: odom
 collision_monitor:
   ros__parameters:
     cmd_vel_out_topic: /hardware_demo/nav_cmd_vel
@@ -365,6 +374,15 @@ class ReservationLifecycleTests(unittest.TestCase):
         self.assertEqual(len(cancels), 1)
         self.coop.release()
         self.assertIsNone(json.loads(self.messages[-1].data)['goal'])
+
+    def test_pose_lookup_recovers_without_cancel_and_persistent_loss_still_counts(self):
+        self.assertFalse(self.coop.active_pose_lost(None, 10.00))
+        self.assertFalse(self.coop.active_pose_lost(None, 10.25))
+        self.assertFalse(self.coop.active_pose_lost(object(), 10.50))
+        self.assertFalse(self.coop.active_pose_lost(None, 10.75))
+        self.assertTrue(self.coop.active_pose_lost(None, 11.25))
+        self.coop.release()
+        self.assertFalse(self.coop.active_pose_lost(None, 20.00))
 
     def test_requires_peer_ack_before_dispatch(self):
         self.receive()
