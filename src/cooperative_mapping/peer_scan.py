@@ -2,9 +2,55 @@
 import math
 
 import numpy as np
+from scipy.ndimage import minimum_filter
+
+from core import Grid
 
 
 MAPPING_SCAN_TOPIC = "/swarm/mapping_scan"
+FREE_SPACE_MARGIN_M = 0.15
+
+
+def live_scan_range(config: dict) -> tuple[float, float] | None:
+    """Filter temporary obstacles only where both Nav2 obstacle layers use raw scans."""
+    minimum = 0.0
+    maximum = math.inf
+    for name in ("local_costmap", "global_costmap"):
+        params = config.get(name, {}).get(name, {}).get("ros__parameters", {})
+        layer = params.get("obstacle_layer", {})
+        scan = layer.get("scan", {})
+        if ("obstacle_layer" not in params.get("plugins", [])
+                or not layer.get("enabled", True)
+                or "scan" not in layer.get("observation_sources", "").split()
+                or scan.get("topic") != "/scan" or scan.get("data_type") != "LaserScan"
+                or not scan.get("marking") or not scan.get("clearing")):
+            return None
+        minimum = max(minimum, scan.get("obstacle_min_range", 0.0),
+                      scan.get("raytrace_min_range", 0.0))
+        maximum = min(maximum, scan.get("obstacle_max_range", 2.5),
+                      scan.get("raytrace_max_range", 3.0))
+    return (minimum, maximum) if math.isfinite(maximum) and minimum < maximum else None
+
+
+def established_free(grid: Grid) -> np.ndarray:
+    """Keep a margin around walls, unknown space, and map edges."""
+    extent = math.ceil(FREE_SPACE_MARGIN_M / grid.resolution)
+    return minimum_filter(grid.data == 0, size=2*extent+1, mode="constant", cval=0)
+
+
+def in_established_free(
+    points: np.ndarray, snapshots: tuple[tuple[Grid, np.ndarray], ...],
+) -> np.ndarray:
+    """Require free surroundings at the endpoint in both recent map updates."""
+    result = np.ones(len(points), dtype=bool)
+    for grid, mask in snapshots:
+        rows, cols = grid.cells(points).T
+        h, w = mask.shape
+        inside = (rows >= 0) & (rows < h) & (cols >= 0) & (cols < w)
+        known_free = np.zeros(len(points), dtype=bool)
+        known_free[inside] = mask[rows[inside], cols[inside]]
+        result &= known_free
+    return result
 
 
 def peer_position_at(

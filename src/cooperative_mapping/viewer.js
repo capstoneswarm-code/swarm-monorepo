@@ -16,13 +16,15 @@ async function unpack(packet) {
   return new Int8Array(await new Response(new Blob([data]).stream()
     .pipeThrough(new DecompressionStream("deflate"))).arrayBuffer());
 }
-async function picture(packet, votePacket) {
+async function picture(packet, votePacket, cleared = []) {
   if (!packet) return null;
-  const cacheKey = packet.revision + "/" + (votePacket?.revision ?? "");
+  const cacheKey = [packet.revision, votePacket?.revision ?? "", cleared.join(",")].join("/");
   if (pictures.has(cacheKey)) return pictures.get(cacheKey);
   const [bytes, votes] = await Promise.all([unpack(packet), votePacket ? unpack(votePacket) : null]);
   const [h, w] = packet.shape;
   if (h*w !== bytes.length) throw Error("Unexpected map size");
+  const free = new Set(cleared);
+  for (const i of free) if (i >= 0 && i < bytes.length) bytes[i] = 0;
   const image = document.createElement("canvas");
   image.width = w;
   image.height = h;
@@ -36,7 +38,7 @@ async function picture(packet, votePacket) {
   }
   for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) {
     const index = r*w+c, v = bytes[index], i = ((h-1-r)*w+c)*4;
-    const single = votes?.[index] === 1 || votes?.[index] === 2;
+    const single = !free.has(index) && (votes?.[index] === 1 || votes?.[index] === 2);
     const shade = v < 0 || single ? 125 : Math.round(249 - 244*v/100);
     rgb.data[i] = rgb.data[i+1] = rgb.data[i+2] = shade;
     rgb.data[i+3] = 255;
@@ -54,7 +56,7 @@ async function picture(packet, votePacket) {
     const context = layer.getContext("2d"), pixels = context.createImageData(w,h);
     for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) {
       const index = r*w+c, i = ((h-1-r)*w+c)*4;
-      const occupied = votes ? votes[index] === 3 : bytes[index] >= 65;
+      const occupied = !free.has(index) && (votes ? votes[index] === 3 : bytes[index] >= 65);
       pixels.data[i] = occupied ? 105 : 14;
       pixels.data[i+1] = occupied ? 209 : 25;
       pixels.data[i+2] = occupied ? 255 : 35;
@@ -107,25 +109,26 @@ function draw(p) {
   canvas.height = Math.max(1, Math.round(h*ratio));
   const ctx = canvas.getContext("2d");
   ctx.scale(ratio, ratio);
-  if (!p.pic) {
+  const pic = (enabled("raw-map") ? null : p.navigationPic) ?? p.pic;
+  if (!pic) {
     ctx.fillStyle = "#aec4d6";
     ctx.font = "16px system-ui";
     ctx.fillText("Waiting for map…", 18, 30);
     return;
   }
-  const {image, geometry:[res,x,y,yaw]} = p.pic;
+  const {image, geometry:[res,x,y,yaw]} = pic;
   const scale = Math.min((w-24)/image.width, (h-24)/image.height)*p.zoom;
   const left = (w-image.width*scale)/2+p.dx, bottom = (h+image.height*scale)/2+p.dy;
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(enabled("points") ? p.pic.points : image,left,bottom-image.height*scale,image.width*scale,image.height*scale);
-  if (enabled("single-reports") && p.pic.reports) {
-    ctx.drawImage(p.pic.reports,left,bottom-image.height*scale,image.width*scale,image.height*scale);
+  ctx.drawImage(enabled("points") ? pic.points : image,left,bottom-image.height*scale,image.width*scale,image.height*scale);
+  if (enabled("single-reports") && pic.reports) {
+    ctx.drawImage(pic.reports,left,bottom-image.height*scale,image.width*scale,image.height*scale);
   }
   function point(pose) {
     const c = Math.cos(yaw), s = Math.sin(yaw), dx = pose[0]-x, dy = pose[1]-y;
     return [left + (c*dx+s*dy)*scale/res, bottom - (-s*dx+c*dy)*scale/res];
   }
-  for (const {robot, pose, goal, trail, radius, debug, alignment} of p.robots) {
+  for (const {robot, pose, goal, home, trail, radius, debug, alignment} of p.robots) {
     const project = p => point(transform(p,alignment));
     if (enabled("frontiers") && debug.frontiers) {
       const palette = {boundary:"#00b8c9", unreachable:"#727a83", filtered:"#d88913", eligible:"#13994e"};
@@ -161,6 +164,21 @@ function draw(p) {
       }
     }
     const color = colors[robot];
+    if (enabled("clearance") && home && debug.navigation_map?.home_radius) {
+      const [hx,hy] = point(home);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4,3]);
+      ctx.beginPath();
+      ctx.arc(hx,hy,debug.navigation_map.home_radius*scale/res,0,2*Math.PI);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = "bold 12px system-ui";
+      ctx.strokeStyle = "#111";
+      ctx.fillStyle = "#fff";
+      ctx.strokeText(robot+" home",hx+6,hy-8);
+      ctx.fillText(robot+" home",hx+6,hy-8);
+    }
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -218,6 +236,7 @@ function displayRobot(robot, alignment) {
   return {robot:robot.robot, radius:robot.radius ?? 0.14, alignment, debug:online ? (robot.debug ?? {}) : {},
           pose: online ? transform(robot.pose,alignment) : null,
           goal: online ? transform(robot.intent?.goal,alignment) : null,
+          home: online ? transform(robot.home,alignment) : null,
           trail: track(online ? robot : {...robot,pose:null}).map(p => transform(p,alignment))};
 }
 async function render(data) {
@@ -248,7 +267,12 @@ async function render(data) {
       .map(r => [r.robot,r.robot+" · local map",[displayRobot(r)]]);
   for (const [key,label,robots] of items) {
     const p = panel(key,label);
-    p.pic = await picture(grids[key], key === "shared" ? data.votes : null);
+    const packet = grids[key], votes = key === "shared" ? data.votes : null;
+    const owner = key === remote.robot ? remote : local;
+    const overlay = owner.debug?.navigation_overlay;
+    p.pic = await picture(packet, votes);
+    p.navigationPic = !data.archived && !enabled("raw-map") && overlay?.key === key
+      && overlay.revision === packet?.revision ? await picture(packet, votes, overlay.cells) : null;
     p.robots = robots;
     draw(p);
   }
@@ -270,11 +294,20 @@ async function render(data) {
       const notes = [debug.status, ...footprints];
       const mapCheck = debug.navigation_map;
       if (mapCheck?.home_radius) {
-        notes.push(`Home clearance: R ${mapCheck.home_radius.toFixed(3)} m · ${mapCheck.home_cleared} cells cleared for static navigation`);
+        notes.push(`Home R ${mapCheck.home_radius.toFixed(3)} m: raw ${mapCheck.home_raw}, static ${mapCheck.home_static}, live cost ${mapCheck.home_live ?? "unavailable"}`);
+      } else if (mapCheck) {
+        notes.push("Home pose not received yet");
+      }
+      if (mapCheck?.body_live != null) {
+        notes.push(`Cost under robot: ${mapCheck.body_live}`);
+      }
+      if (mapCheck?.body_cleared) {
+        notes.push(`${mapCheck.body_cleared} old peer marks under the body ignored for navigation`);
       }
       if (enabled("frontiers") && counts) notes.push(counts.eligible.count+" eligible, "+counts.filtered.count+" reserved/filtered, "+counts.unreachable.count+" unreachable");
       if (debug.collision?.zone && debug.collision.action !== 0) notes.push("Collision Monitor: "+debug.collision.zone);
       if (debug.mapping_peer_returns) notes.push(`Mapping filter: ${debug.mapping_peer_returns} returns inside peer clearance`);
+      if (debug.mapping_dynamic_returns) notes.push(`Live obstacles: ${debug.mapping_dynamic_returns} returns kept out of SLAM`);
       const body = debug.body_scan;
       if (body) {
         notes.push(`BodyStop scan: ${body.inside} returns inside ${body.radius_m.toFixed(3)} m`);
@@ -338,10 +371,10 @@ async function poll() {
 document.querySelector("#fit").addEventListener("click", () => {
   for(const p of panels.values()){ p.zoom=1; p.dx=p.dy=0; draw(p); }
 });
-for (const id of ["points","scan","nav","frontiers","clearance","motion","single-reports"]) {
+for (const id of ["points","scan","nav","frontiers","clearance","motion","single-reports","raw-map"]) {
   document.querySelector("#"+id).addEventListener("change", () => {
     for(const p of panels.values()) draw(p);
-    if(lastView && (id==="motion" || id==="frontiers")) render(lastView).catch(()=>{});
+    if(lastView && (id==="motion" || id==="frontiers" || id==="raw-map")) render(lastView).catch(()=>{});
   });
 }
 window.addEventListener("resize", () => {for(const p of panels.values()) draw(p);});

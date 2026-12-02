@@ -37,11 +37,12 @@ button{padding:6px 12px;font:inherit;border:1px solid #496277;border-radius:6px;
 <label><input type="checkbox" id="nav"> Navigation waypoints</label>
 <label><input type="checkbox" id="frontiers"> Frontier candidates</label>
 <label><input type="checkbox" id="clearance" checked> Navigation clearance</label>
+<label><input type="checkbox" id="raw-map"> Raw SLAM map</label>
 <label><input type="checkbox" id="single-reports" checked> Single-robot obstacle reports</label>
 <label><input type="checkbox" id="motion" checked> Motion diagnostics</label>
 </div>
 <main id="maps"></main>
 <div id="details"></div>
-<p><small>Drag to pan · scroll to zoom · colored rings mark robots · × marks each reserved goal. Open Inspect to measure distances or areas and export the map.</small></p>
+<p><small>The live view shows Nav2's static input when available. Use Raw SLAM map or Inspect to see the original cells. Live costs include obstacles and inflation. Drag to pan · scroll to zoom · × marks each reserved goal.</small></p>
 <script src="/viewer.js" defer></script>
 </html>

@@ -282,9 +282,13 @@ if self.future is None and self.cooperation.peer_pulling_aside():
     return
 ''')
             home = None
+            capture_home = readiness = None
             for i, statement in enumerate(node.body):
+                if isinstance(statement, ast.If) and ast.unparse(statement.test) == 'not self.nav_ready()':
+                    readiness = statement
                 if (self.use_retry_sites and isinstance(statement, ast.If)
                         and ast.unparse(statement.test) == 'self.home is None'):
+                    capture_home = statement
                     statement.body.extend(statements('''
 saved = PoseStamped()
 saved.header.frame_id = "map"
@@ -323,6 +327,11 @@ if not peer_blocked:
                         i -= 1
                     node.body[i:i] = recovery
                     break
+            if capture_home is not None and readiness is not None:
+                # Publish the built-in home as soon as a mapped pose exists,
+                # while the controller is still coming up.
+                node.body.remove(readiness)
+                node.body.insert(node.body.index(capture_home)+1, readiness)
             for i, statement in enumerate(node.body):
                 if (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Call)
                         and isinstance(statement.value.func, ast.Name)
@@ -789,6 +798,9 @@ def prepare(root: Path | str, robot: str) -> Path:
     slam_path = assets['slam_mapping.yaml']
     slam = yaml.safe_load(slam_path.read_text(encoding='utf-8'))
     slam['slam_toolbox']['ros__parameters']['scan_topic'] = MAPPING_SCAN_TOPIC
+    # Masked beams use zero, which must be below the SLAM sensor's usable range.
+    slam_params = slam['slam_toolbox']['ros__parameters']
+    slam_params['min_laser_range'] = max(0.01, slam_params.get('min_laser_range', 0.0))
     config['global_costmap']['global_costmap']['ros__parameters']['static_layer']['map_topic'] = '/swarm/merged_map'
     align_navigation_frames(config)
     monitor = config['collision_monitor']['ros__parameters']

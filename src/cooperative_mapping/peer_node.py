@@ -6,6 +6,7 @@ import math
 import os
 import threading
 import time
+from collections import deque
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -13,6 +14,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 import numpy as np
 import rclpy
+import yaml
 from nav_msgs.msg import OccupancyGrid
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -27,9 +29,14 @@ from distributed import ScanMatcher, compose, consensus, worthwhile_refinement
 from diagnostics import Diagnostics
 from inspection import Inspector, pose_state
 from map_archive import SharedArchive
-from map_clearance import cell_values, home_clear_cells
+from map_clearance import (
+    cell_values, home_clear_cells, peer_only_body_cells, scan_corroborates_clearance,
+)
 from navigation_clearance import NAVIGATION_MARGIN_M, PHYSICAL_FOOTPRINT_TOPIC, body_polygon
-from peer_scan import MAPPING_SCAN_TOPIC, peer_position_at, peer_returns
+from peer_scan import (
+    MAPPING_SCAN_TOPIC, established_free, in_established_free, live_scan_range,
+    peer_position_at, peer_returns,
+)
 from route_priority import remaining_route
 
 PROTOCOL = 2
@@ -68,7 +75,17 @@ class PeerNode(Node):
         self.scan = self.edge = None
         self.navigation_map_status = None
         self.navigation_home = None
+        self.navigation_scans = deque(maxlen=2)
+        self.navigation_overlay = None
         self.mapping_scan_skipped = 0
+        self.dynamic_scan_skipped = 0
+        self.free_snapshots = deque(maxlen=2)
+        runtime = Path(__file__).with_name("runtime") / robot
+        try:
+            config = yaml.safe_load((runtime / f"nav2_params_{robot}.yaml").read_text(encoding="utf-8"))
+            self.dynamic_range = live_scan_range(config)
+        except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError):
+            self.dynamic_range = None
         self.peer_pose_sample = None
         self.previous_peer_pose = None
         self.pose_tf_age = math.inf
@@ -238,31 +255,45 @@ class PeerNode(Node):
 
     def scan_for_mapping(self, msg: LaserScan, now: float) -> LaserScan:
         with self.lock:
-            if not self.paired(now):
-                return msg
-            remote, output = self.remote, self.output
+            paired = self.paired(now)
+            remote, output = (self.remote, self.output) if paired else (None, None)
             previous, sample = self.previous_peer_pose, self.peer_pose_sample
-        if sample is None or remote.get("accepted") != output["alignment"]["id"]:
+            free = tuple(self.free_snapshots)
+        dynamic = (self.dynamic_range is not None and len(free) == 2
+                   and now-free[0][2] < 8.0)
+        if not dynamic and (not paired or sample is None):
             return msg
         try:
             stamp = Time.from_msg(msg.header.stamp)
             scan_age = (self.get_clock().now().nanoseconds-stamp.nanoseconds)*1e-9
             if not -0.03 <= scan_age < 0.24:
                 return msg
-            peer_xy = peer_position_at(previous, sample, now - scan_age)
-            if peer_xy is None:
-                return msg
             scanner = compose(tf_pose(self.tf.lookup_transform("map", "odom", Time())),
                               tf_pose(self.tf.lookup_transform("odom", msg.header.frame_id, stamp)))
         except (TransformException, ValueError):
             return msg
-        local_peer = transform([peer_xy], output["pose"])
-        x, y = transform(local_peer, inverse(scanner))[0]
         values = np.asarray(msg.ranges)
-        hits = peer_returns(values, msg.angle_min, msg.angle_increment, msg.range_min,
-                            msg.range_max, (x, y), remote["radius"] + NAVIGATION_MARGIN_M)
+        hits = np.zeros(len(values), dtype=bool)
+        if paired and sample is not None:
+            peer_xy = peer_position_at(previous, sample, now - scan_age)
+            if peer_xy is not None:
+                local_peer = transform([peer_xy], output["pose"])
+                x, y = transform(local_peer, inverse(scanner))[0]
+                hits = peer_returns(values, msg.angle_min, msg.angle_increment, msg.range_min,
+                                    msg.range_max, (x, y), remote["radius"] + NAVIGATION_MARGIN_M)
         self.mapping_scan_skipped = int(np.count_nonzero(hits))
-        if not self.mapping_scan_skipped:
+        if dynamic and math.isfinite(msg.angle_min) and math.isfinite(msg.angle_increment):
+            low, high = self.dynamic_range
+            indices = np.flatnonzero(~hits & np.isfinite(values)
+                                     & (values > max(msg.range_min, low))
+                                     & (values < min(msg.range_max, high)))
+            angles = msg.angle_min + indices * msg.angle_increment
+            ranges = values[indices]
+            ends = transform(np.column_stack((ranges*np.cos(angles), ranges*np.sin(angles))), scanner)
+            extra = in_established_free(ends, tuple((g, mask) for g, mask, _ in free))
+            self.dynamic_scan_skipped = int(np.count_nonzero(extra))
+            hits[indices[extra]] = True
+        if not hits.any():
             return msg
         # Use a finite, below-minimum no-return for the mapping copy; do not
         # replace with max range, which could mark space behind the peer free.
@@ -274,7 +305,9 @@ class PeerNode(Node):
 
     def on_scan(self, msg: LaserScan) -> None:
         now = time.monotonic()
+        self.navigation_scans.append(msg)
         self.mapping_scan_skipped = 0
+        self.dynamic_scan_skipped = 0
         msg = self.scan_for_mapping(msg, now)
         self.mapping_scan_pub.publish(msg)
         if now-self.last_scan < 0.8:
@@ -362,8 +395,12 @@ class PeerNode(Node):
                     data = np.asarray(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
                     grid = Grid(data, msg.info.resolution, origin.position.x, origin.position.y, yaw)
                     packet = grid.packet()
+                    mask = established_free(grid) if self.dynamic_range is not None else None
                     with self.lock:
                         self.raw, self.packet, self.raw_at = grid, packet, at
+                        if mask is not None and (not self.free_snapshots
+                                or at-self.free_snapshots[-1][2] >= 0.5):
+                            self.free_snapshots.append((grid, mask, at))
                 if remote and remote["revision"] and (not cached or
                         (cached[0], cached[1]["revision"]) != (remote["run_id"], remote["revision"])):
                     response = self.fetch("/map", 1.5)
@@ -573,8 +610,35 @@ class PeerNode(Node):
             self.get_logger().info(mode)
             self.status_pub.publish(String(data=mode))
 
+    def scans_confirm_body_clear(self, pose: tuple) -> bool:
+        if len(self.navigation_scans) != 2:
+            return False
+        now = self.get_clock().now().nanoseconds
+        previous_stamp = -1
+        try:
+            map_from_odom = tf_pose(self.tf.lookup_transform("map", "odom", Time()))
+            for message in self.navigation_scans:
+                stamp = Time.from_msg(message.header.stamp)
+                if (stamp.nanoseconds <= previous_stamp
+                        or not -0.03 <= (now-stamp.nanoseconds)*1e-9 < 0.5):
+                    return False
+                previous_stamp = stamp.nanoseconds
+                base = tf_pose(self.tf.lookup_transform("odom", "base_link", stamp))
+                if math.dist(compose(map_from_odom, base)[:2], pose[:2]) > 0.035:
+                    return False
+                sensor = tf_pose(self.tf.lookup_transform("base_link", message.header.frame_id, stamp))
+                # Account for the sensor offset and reserve room outside the body.
+                required = self.radius + 0.12 + math.hypot(*sensor[:2])
+                if not scan_corroborates_clearance(np.asarray(message.ranges), message.angle_increment,
+                                                   message.range_min, message.range_max, required):
+                    return False
+        except (TransformException, ValueError):
+            return False
+        return True
+
     def navigation_grid(
         self, grid: Grid, peer_home: tuple[float, float, float] | None,
+        local: Grid | None = None, pose: tuple | None = None,
     ) -> tuple[Grid, tuple]:
         radius = self.radius + NAVIGATION_MARGIN_M
         home = self.navigation_home
@@ -583,14 +647,25 @@ class PeerNode(Node):
         if peer_home is not None:
             peer_cells = home_clear_cells(grid, peer_home[:2], peer_home[2])
             changes = np.unique(np.vstack((changes, peer_cells)), axis=0)
-        self.navigation_map_status = None if home is None else dict(
-            home_radius=radius, home_cleared=len(own_cells),
-            home_cell=int(cell_values(grid, np.array([home]))[0]),
-        )
+        body_changes = 0
+        if local is not None and pose_ok(pose):
+            # Old peer-only marks can predate the scan filter. Only suppress
+            # them while both our own map and fresh raw LiDAR agree the body is clear.
+            ghost_cells = peer_only_body_cells(grid, local, pose, self.radius)
+            if len(ghost_cells) and self.scans_confirm_body_clear(pose):
+                body_changes = len(ghost_cells)
+                changes = np.unique(np.vstack((changes, ghost_cells)), axis=0)
+        raw_home = int(cell_values(grid, np.array([home]))[0]) if home is not None else None
         if len(changes):
             data = grid.data.copy()
             data[changes[:, 0], changes[:, 1]] = 0
             grid = Grid(data, *grid.geometry)
+        self.navigation_map_status = dict(
+            home_radius=radius if home is not None else None,
+            home_cleared=len(own_cells), home_raw=raw_home,
+            home_static=int(cell_values(grid, np.array([home]))[0]) if home is not None else None,
+            body_cleared=body_changes,
+        )
         return grid, tuple(map(tuple, changes))
 
     def publish_map(self) -> None:
@@ -601,6 +676,8 @@ class PeerNode(Node):
             packet = self.output["packet"] if paired else self.packet
             if grid is None or packet is None or now-self.raw_at > MAP_TTL:
                 return
+            local = self.raw if paired and now-self.raw_at < 6.0 else None
+            pose = self.pose if now-self.pose_at < 0.35 else None
             peer_home = None
             if paired:
                 remote_home = self.remote.get("home")
@@ -608,7 +685,7 @@ class PeerNode(Node):
                         and all(type(x) in (int, float) and math.isfinite(x) for x in remote_home)):
                     xy = transform([remote_home], self.output["pose"])[0]
                     peer_home = (*xy, self.remote["radius"] + NAVIGATION_MARGIN_M)
-        grid, cleared = self.navigation_grid(grid, peer_home)
+        grid, cleared = self.navigation_grid(grid, peer_home, local, pose)
         revision = (paired, packet["revision"], cleared)
         with self.lock:
             # Keep the explorer's freshness heartbeat, but avoid repeatedly
@@ -626,6 +703,9 @@ class PeerNode(Node):
         msg.info.origin.orientation.w = math.cos(grid.yaw/2)
         msg.data = grid.data.ravel().tolist()
         self.map_pub.publish(msg)
+        key = "shared" if paired else self.robot
+        cells = [int(row * grid.data.shape[1] + col) for row, col in cleared]
+        self.navigation_overlay = dict(key=key, revision=packet["revision"], cells=cells)
 
     def view(self) -> dict:
         now = time.monotonic()
@@ -670,8 +750,17 @@ class PeerNode(Node):
         debug = self.debug.state()
         if self.mapping_scan_skipped:
             debug["mapping_peer_returns"] = self.mapping_scan_skipped
+        if self.dynamic_scan_skipped:
+            debug["mapping_dynamic_returns"] = self.dynamic_scan_skipped
         if self.navigation_map_status:
-            debug["navigation_map"] = self.navigation_map_status
+            pose = self.pose if time.monotonic()-self.pose_at < 0.35 else None
+            debug["navigation_map"] = dict(
+                self.navigation_map_status,
+                home_live=self.debug.global_cost(self.navigation_home),
+                body_live=self.debug.global_cost(pose[:2] if pose is not None else None),
+            )
+        if self.navigation_overlay:
+            debug["navigation_overlay"] = self.navigation_overlay
         scan = self.scan
         if scan and time.monotonic()-scan[3] < 1.8:
             debug["scan"] = transform(scan[1], scan[2]).round(4).tolist()

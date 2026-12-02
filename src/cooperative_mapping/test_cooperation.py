@@ -18,8 +18,8 @@ import numpy as np
 from scipy import ndimage as ndi
 
 from core import Grid, agreement, inverse, merge, must_yield, register, separation_mask, transform, validate_fit, wall_features
-from map_clearance import home_clear_cells
-from peer_scan import peer_position_at, peer_returns
+from map_clearance import home_clear_cells, peer_only_body_cells, scan_corroborates_clearance
+from peer_scan import established_free, in_established_free, peer_position_at, peer_returns
 from prepare import patch_explorer, prepare
 
 
@@ -74,6 +74,39 @@ class CoreTests(unittest.TestCase):
         cells = home_clear_cells(grid, (0.025, 0.025), 0.24)
         self.assertEqual(set(map(tuple, cells)), {(10, 10), (10, 14)})
         self.assertEqual(grid.data[10, 10], 100)
+
+    def test_off_center_home_clears_the_cells_that_can_inflate_its_goal_cell(self):
+        data = np.zeros((30, 30), dtype=np.int8)
+        data[12, 14] = data[13, 14] = 100
+        grid = Grid(data, .05, -.5, -.5)
+        cells = home_clear_cells(grid, (.001, .001), .24)
+        self.assertEqual(cells.tolist(), [[12, 14]])
+
+    def test_peer_ghost_correction_keeps_local_occupancy_and_close_scan_hits(self):
+        local = np.zeros((20, 20), dtype=np.int8)
+        local[10, 11] = 100
+        shared = local.copy()
+        shared[10, 9] = shared[10, 16] = 100
+        geometry = (.05, -.5, -.5)
+        cells = peer_only_body_cells(Grid(shared, *geometry), Grid(local, *geometry), (.025, .025), .14)
+        self.assertEqual(cells.tolist(), [[10, 9]])
+        scan = np.full(360, .62)
+        self.assertTrue(scan_corroborates_clearance(scan, math.tau/360, .1, 12., .26))
+        scan[90] = .15
+        self.assertFalse(scan_corroborates_clearance(scan, math.tau/360, .1, 12., .26))
+
+    def test_dynamic_hit_filter_preserves_walls_unknowns_and_recently_mapped_cells(self):
+        data = np.zeros((40, 40), dtype=np.int8)
+        data[:, 30] = 100
+        data[:8, :] = -1
+        prev = data.copy()
+        prev[17:24, 17:24] = -1
+        current = Grid(data, .05, 0., 0.)
+        previous = Grid(prev, *current.geometry)
+        points = current.points([24, 20, 5, 20, 20], [10, 28, 10, 20, 30])
+        results = in_established_free(points, (
+            (current, established_free(current)), (previous, established_free(previous))))
+        self.assertEqual(results.tolist(), [True, False, False, False, False])
 
     def test_mapping_filters_even_single_returns_in_peer_clearance(self):
         peer = (1., 0.)

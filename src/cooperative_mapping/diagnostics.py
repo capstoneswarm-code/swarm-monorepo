@@ -8,7 +8,7 @@ from sensor_msgs.msg import Imu, LaserScan
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from std_msgs.msg import String
-from nav2_msgs.msg import CollisionMonitorState
+from nav2_msgs.msg import CollisionMonitorState, Costmap
 from tf2_ros import TransformException
 
 from clearance_overlay import footprint_radius
@@ -39,6 +39,7 @@ class Diagnostics:
         self.wheel_targets = None
         self.body_radius = body_stop_radius(node.radius)
         self.body_scan_at = -math.inf
+        self.global_costmap = None
         sensor = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         display = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         node.create_subscription(Path, "/plan", self.on_plan, sensor)
@@ -59,6 +60,7 @@ class Diagnostics:
         node.create_subscription(CollisionMonitorState, "/collision_monitor_state",
                                  self.on_collision, sensor)
         node.create_subscription(LaserScan, "/scan", self.on_body_scan, sensor)
+        node.create_subscription(Costmap, "/global_costmap/costmap_raw", self.on_global_costmap, sensor)
         node.create_subscription(Vector3Stamped, "/hardware_demo/wheel_targets",
                                  self.on_wheel_targets, sensor)
         node.create_subscription(Imu, "/hardware_demo/imu/data_raw", self.on_gyro, sensor)
@@ -86,6 +88,30 @@ class Diagnostics:
     def on_collision(self, msg) -> None:
         self.values["collision"] = dict(action=int(msg.action_type),
                                         zone=msg.polygon_name), time.monotonic()+1.5
+
+    def on_global_costmap(self, msg: Costmap) -> None:
+        info = msg.metadata
+        if (msg.header.frame_id == "map" and math.isfinite(info.resolution) and info.resolution > 0
+                and len(msg.data) == info.size_x * info.size_y):
+            self.global_costmap = msg, time.monotonic()
+
+    def global_cost(self, position: tuple[float, float] | None) -> int | None:
+        sample = self.global_costmap
+        if position is None or sample is None or time.monotonic()-sample[1] >= 3.0:
+            return None
+        msg = sample[0]
+        info = msg.metadata
+        p, q = info.origin.position, info.origin.orientation
+        yaw = math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
+        dx, dy = position[0]-p.x, position[1]-p.y
+        if not all(math.isfinite(v) for v in (dx, dy, yaw)):
+            return None
+        c, s = math.cos(yaw), math.sin(yaw)
+        col = math.floor((c*dx+s*dy)/info.resolution)
+        row = math.floor((-s*dx+c*dy)/info.resolution)
+        if 0 <= col < info.size_x and 0 <= row < info.size_y:
+            return int(msg.data[row*info.size_x+col])
+        return None
 
     def on_body_scan(self, msg: LaserScan) -> None:
         now = time.monotonic()
