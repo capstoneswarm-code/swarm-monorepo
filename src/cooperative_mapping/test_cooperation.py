@@ -648,6 +648,45 @@ class ReservationLifecycleTests(unittest.TestCase):
         self.coop.before_step(explorer)
         self.assertIsNone(explorer.cancel_since)
 
+    def test_failed_path_retries_the_same_goal_once_via_a_distinct_waypoint(self):
+        pose = types.SimpleNamespace(transform=types.SimpleNamespace(
+            translation=types.SimpleNamespace(x=0., y=0.)))
+        explorer = types.SimpleNamespace(cost_revision=1)
+        target = (2., 0., 0.4)
+        mask = np.ones((100, 100), dtype=bool)
+        geometry = (0.05, -2.5, -2.5, 0.)
+        self.coop.kind, self.coop.goal = 'explore', target
+        self.coop.navigation_start = (0., 0.)
+        self.coop.observe_path([(0., 0.), (1., 0.), (2.1, 1.)])
+        self.assertEqual(self.coop.active_path, [])
+        self.coop.observe_path([(0., 0.), (1., 0.), target[:2]])
+        self.coop.observe_result(explorer, False, 102, pose)
+        self.assertIsNone(self.coop.route_retry)
+        self.coop.observe_result(explorer, False, 105, pose)
+        self.coop.release()
+        via, same_goal, kind = self.coop.choose_detour(mask, geometry, (0., 0., 0.), 0)
+        self.assertEqual((same_goal, kind), (target, 'explore'))
+        self.assertGreaterEqual(abs(via[1]), 0.35)
+        self.coop.kind, self.coop.goal = 'explore', target
+        self.coop.observe_path([(0., 0.), via[:2], target[:2]])
+        self.coop.observe_result(explorer, False, 105, pose)
+        self.assertIsNone(self.coop.route_retry)
+
+    def test_short_reposition_when_no_normal_distance_target_fits(self):
+        explorer = types.SimpleNamespace(grid=np.zeros((32, 32), dtype=np.int8),
+            geometry=(0.05, -0.80, -0.80, 0.), goal=None, cost_geometry=None)
+        robot = (0., 0.)
+        self.coop.approaches.failed(robot, (2., 0.), 0, planner_failure=True)
+        # Only the region within 0.5 m is connected to the robot.
+        def nearby(mask, geometry, *_):
+            res, ox, oy, _ = geometry
+            r, c = np.indices(mask.shape)
+            return mask & (np.hypot(ox+(c+0.5)*res, oy+(r+0.5)*res) <= 0.5)
+        goal = self.coop.choose_open_area(explorer, robot, 0.14, None, nearby)
+        self.assertIsNotNone(goal)
+        self.assertLessEqual(math.dist(goal[:2], robot), 0.5)
+        self.assertGreaterEqual(math.dist(goal[:2], robot), 0.35)
+
 
 if __name__ == '__main__':
     unittest.main()

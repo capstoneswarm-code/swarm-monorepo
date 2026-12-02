@@ -32,7 +32,8 @@ def outer_stop_clear(points: np.ndarray, radius: float) -> bool:
     return scan_clearance(points) > (radius+_OUTER_PADDING)/math.cos(math.pi/32)+0.01
 
 
-def scan_escape_clear(points: np.ndarray, radius: float, direction: int, distance: float) -> bool:
+def scan_escape_clear(points: np.ndarray, radius: float, direction: int, distance: float,
+                      *, require_gain: bool = True) -> bool:
     """Require a return-free swept stop envelope and increasing live clearance."""
     x, y = direction*points[:, 0], points[:, 1]
     front = distance + _OUTER_PADDING-_HARD_PADDING
@@ -40,6 +41,8 @@ def scan_escape_clear(points: np.ndarray, radius: float, direction: int, distanc
     envelope = (radius+_HARD_PADDING+1e-5)/math.cos(math.pi/32)
     if np.any(np.hypot(dx, y) <= envelope):
         return False
+    if not require_gain:
+        return True
     finish = np.hypot(x-distance, y).min(initial=math.inf)
     return finish >= min(scan_clearance(points)+0.025, radius+_OUTER_PADDING+0.01)
 
@@ -97,8 +100,15 @@ class WallEscape:
         self.rejection = ''
 
     def choose(self, grid: np.ndarray, geometry: tuple, pose: tuple,
-               radius: float, *, scan: np.ndarray | None = None) -> tuple[tuple, int, float] | None:
+               radius: float, *, scan: np.ndarray | None = None,
+               reachable: np.ndarray | None = None) -> tuple[tuple, int, float] | None:
         self.rejection = ''
+        # The raw costmap distinguishes inflated, lethal and unknown cells.
+        # Only the physical-footprint escape may cross inflated cells.
+        raw = reachable is not None
+        if raw and scan is None:
+            self.rejection = 'fresh live scan required'
+            return None
         if self.anchor is not None:
             angle = pose[2]-self.anchor[2]
             if (math.dist(pose[:2], self.anchor[:2]) >= 0.12
@@ -115,7 +125,8 @@ class WallEscape:
         if r0 >= r1 or c0 >= c1:
             self.rejection = 'robot is outside the map'
             return None
-        rows, cols = np.nonzero(grid[r0:r1, c0:c1] != 0)
+        region = grid[r0:r1, c0:c1]
+        rows, cols = np.nonzero(region >= 254 if raw else region != 0)
         bx = (cols+c0+0.5)*resolution
         by = (rows+r0+0.5)*resolution
         half_cell = resolution/2
@@ -139,39 +150,48 @@ class WallEscape:
             return None
         # A distant mapped wall may get closer while escaping a nearby live
         # obstacle that is missing from the map. Still require its full clearance.
-        map_margin = min(start_clearance, radius+0.20)-0.008
+        map_margin = floor if raw else min(start_clearance, radius+0.20)-0.008
         better = []
         attempted = live_blocked = map_blocked = 0
+        no_progress = 0
         for direction in (1, -1):
             for distance in (VERY_SHORT_RETREAT_M, SHORT_RETREAT_M, RETREAT_DISTANCE):
                 key = (direction, distance)
                 if key in self.used:
                     attempted += 1
                     continue
-                if scan is not None and not scan_escape_clear(scan, radius, direction, distance):
-                    live_blocked += 1
-                    continue
                 steps = math.ceil(distance/min(resolution/4, 0.01))
                 du = direction*math.cos(heading-yaw)*distance
                 dv = direction*math.sin(heading-yaw)*distance
+                end_row, end_col = math.floor((v+dv)/resolution), math.floor((u+du)/resolution)
+                exits = bool(raw and 0 <= end_row < grid.shape[0] and 0 <= end_col < grid.shape[1]
+                             and grid[end_row, end_col] < 253
+                             and (grid[row, col] == 253 or not reachable[end_row, end_col]))
+                if scan is not None and not scan_escape_clear(
+                        scan, radius, direction, distance, require_gain=not exits):
+                    live_blocked += 1
+                    continue
                 path = [clearance(u+du*i/steps, v+dv*i/steps) for i in range(steps+1)]
                 # Half a sample interval covers possible clearance dips between samples.
                 if (min(path) < max(floor + distance/(2*steps), map_margin)
                         or (scan is None and path[-1] < start_clearance+0.04)):
                     map_blocked += 1
                     continue
-                better.append((distance >= SHORT_RETREAT_M,
-                               min(path[-1], radius+0.32)-0.20*distance,
-                               direction, distance))
+                if raw and not exits and path[-1] < start_clearance+0.025:
+                    no_progress += 1
+                    continue
+                better.append((exits, -distance if exits else float(distance >= SHORT_RETREAT_M),
+                               min(path[-1], radius+0.32)-0.20*distance, direction, distance))
         if not better:
             self.rejection = ', '.join(
                 f'{count} {reason}' for count, reason in (
                     (live_blocked, 'rejected by live scan'),
                     (map_blocked, 'rejected by map clearance'),
+                    (no_progress, 'did not open a route or gain map clearance'),
                     (attempted, 'already tried'),
                 ) if count)
             return None
-        _, _, direction, distance = max(better)
+        _, _, _, direction, distance = max(better)
         return ((x+direction*distance*math.cos(heading),
                  y+direction*distance*math.sin(heading), heading), direction, distance)
 

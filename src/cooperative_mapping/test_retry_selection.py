@@ -87,6 +87,27 @@ class RetryTests(unittest.TestCase):
         scan[0, 0] = 0.15  # inside the hard body stop: no automatic motion
         self.assertIsNone(escape.choose(grid, geometry, pose, 0.14, scan=scan))
 
+    def test_body_escape_can_cross_inflation_only_to_open_a_route(self):
+        costs = np.zeros((60, 60), dtype=np.uint8)
+        costs[34:, :] = 254
+        costs[:, 31:36] = np.maximum(costs[:, 31:36], 253)
+        reachable = costs < 253
+        reachable[:, 31:] = False
+        geometry, pose = (0.05, -1.5, -1.5, 0.), (0., 0., 0.)
+        x = np.arange(-1., 1., 0.05)
+        scan = np.column_stack((x, np.full_like(x, 0.19)))
+        escape = WallEscape()
+        # On its own a parallel step does not make the nearest LiDAR point
+        # farther away, but the step can reach another connected component.
+        self.assertIsNone(escape.choose(costs, geometry, pose, 0.14, reachable=reachable))
+        goal, direction, _ = escape.choose(
+            costs, geometry, pose, 0.14, scan=scan, reachable=reachable)
+        self.assertEqual(direction, 1)
+        self.assertGreater(goal[0], 0.30)
+        costs[:, 31:36] = 255
+        self.assertIsNone(escape.choose(
+            costs, geometry, pose, 0.14, scan=scan, reachable=reachable))
+
     def test_stop_envelope_keeps_body_stop_and_mirrors_clearance(self):
         params = {'polygons': ['StopZone', 'FootprintApproach'],
                   'StopZone': dict(type='circle', action_type='stop', radius=0.21),

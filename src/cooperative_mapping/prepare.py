@@ -49,22 +49,30 @@ def try_peer_pull_aside(self, now, pose, reachable):
     return self.begin_cooperative_reposition(
         now, goal, "Making room for peer; waiting for the peer to stop", tree)
 
-def try_local_reposition(self, now, pos, reachable):
-    robot = (pos.x, pos.y)
+def try_local_reposition(self, now, pose, reachable, start_cost):
+    robot = pose[:2]
     self.cooperation.approaches.at(*robot)
     if not self.cooperation.approaches.blocked_nearby():
         return False
     goal = self.cooperation.choose_open_area(self, robot, args.radius, reachable, connected_candidates)
     if goal is None:
-        tried = len(self.cooperation.approaches.reposition_sites)
-        self.note(f"No untried nearby reposition route ({tried} attempted); holding")
-        return True
+        return self.try_nearby_escape(now, pose, reachable, start_cost)
     return self.begin_cooperative_reposition(now, goal, "Repositioning after repeated navigation failures")
 
 def try_wall_escape(self, now, pose, start_cost):
     move = self.cooperation.choose_wall_escape(self, pose, args.radius, start_cost)
     if move is None:
         return False
+    return self.begin_wall_escape(now, move)
+
+def try_nearby_escape(self, now, pose, reachable, start_cost):
+    move = self.cooperation.choose_nearby_escape(self, pose, args.radius, reachable, start_cost)
+    if move is not None:
+        return self.begin_wall_escape(now, move)
+    self.note(self.cooperation.wall_recovery_status)
+    return True
+
+def begin_wall_escape(self, now, move):
     goal, direction, distance = move
     name = "forward" if direction > 0 else "reverse"
     suffix = "_very_short" if distance < 0.2 else "_short" if distance < 0.4 else ""
@@ -73,7 +81,7 @@ def try_wall_escape(self, now, pose, start_cost):
         now, goal, f"Moving {name} {distance:.2f} m to clear a nearby obstacle", tree)
 
 def on_recovery_scan(self, msg):
-    if self.cooperation.wall_stop_at is None:
+    if self.cooperation.wall_stop_at is None and not self.cooperation.nearby_escape_requested:
         return
     from map_analysis import scan_points
     stamp = Time.from_msg(msg.header.stamp)
@@ -90,6 +98,45 @@ def on_recovery_scan(self, msg):
         return
     if len(points) >= 12:
         self.cooperation.observe_wall_scan(np.asarray(points), time.monotonic()-max(age, 0.0), args.radius)
+
+def on_retry_plan(self, msg):
+    if msg.header.frame_id != "map" or self.future is None or len(msg.poses) < 2:
+        return
+    stride = max(1, math.ceil(len(msg.poses) / 100))
+    samples = msg.poses[:-1:stride] + [msg.poses[-1]]
+    self.cooperation.observe_path([(p.pose.position.x, p.pose.position.y) for p in samples])
+
+def try_alternate_route(self, now, pose, reachable, start_cost):
+    if self.cooperation.route_retry is None or not self.navigate_detour.server_is_ready():
+        return False
+    retry = self.cooperation.choose_detour(reachable, self.cost_geometry, pose, start_cost)
+    if retry is None:
+        return False
+    from nav2_msgs.action import NavigateThroughPoses
+    waypoint, goal, kind = retry
+    self.goal = waypoint
+    via = self.pose()
+    self.goal = goal
+    destination = self.pose()
+    request = NavigateThroughPoses.Goal()
+    if hasattr(request.poses, "goals"):
+        request.poses.header = destination.header
+        request.poses.goals = [via, destination]
+    else:
+        request.poses = [via, destination]
+    self.returning_home = kind == "home"
+    tree = "alternate_home.xml" if self.returning_home else "alternate_frontier.xml"
+    request.behavior_tree = str(Path(__file__).with_name(tree))
+    length = math.dist(pose[:2], waypoint[:2]) + math.dist(waypoint[:2], goal[:2])
+    self.goal_budget_s = max(60.0, 20.0 + length / 0.10)
+    self.no_frontier_since = None
+    self.note(f"Trying a different route to ({goal[0]:.2f}, {goal[1]:.2f}) via ({waypoint[0]:.2f}, {waypoint[1]:.2f})")
+    self.goal_pub.publish(destination)
+    self._cancel_reason = ""
+    self.stop_window.start_goal(now)
+    self.future = self.cooperation.send_goal(self.navigate_detour, request, self, destination=destination)
+    self.phase, self.phase_since = "nav_handle", now
+    return True
 
 def begin_cooperative_reposition(self, now, goal, reason, tree="reposition_nav.xml"):
     self.goal = goal
@@ -124,6 +171,12 @@ def begin_cooperative_reposition(self, now, goal, reason, tree="reposition_nav.x
             if self.use_retry_sites:
                 node.body[i+1:i+1] = statements('''
 from sensor_msgs.msg import LaserScan
+from nav2_msgs.action import NavigateThroughPoses
+from nav_msgs.msg import Path as NavPath
+self.navigate_detour = ActionClient(self, NavigateThroughPoses, "/navigate_through_poses")
+self.retry_plan_sub = self.create_subscription(
+    NavPath, "/plan", self.on_retry_plan,
+    QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
 self.recovery_scan_sub = self.create_subscription(
     LaserScan, "/scan", self.on_recovery_scan,
     QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
@@ -162,11 +215,21 @@ if peer_blocked:
     if self.try_peer_pull_aside(now, (pos.x, pos.y, yaw), reachable):
         return
 if not peer_blocked:
-    if self.try_wall_escape(now, (pos.x, pos.y, yaw), start_cost):
+    escape_first = self.cooperation.wall_stop_at is not None or start_cost == 253
+    if escape_first:
+        if self.try_wall_escape(now, (pos.x, pos.y, yaw), start_cost):
+            return
+        if self.cooperation.wall_recovery_status:
+            self.note(self.cooperation.wall_recovery_status)
+            return
+    if self.try_alternate_route(now, (pos.x, pos.y, yaw), reachable, start_cost):
         return
-    if self.cooperation.wall_recovery_status:
-        self.note(self.cooperation.wall_recovery_status)
-        return
+    if not escape_first:
+        if self.try_wall_escape(now, (pos.x, pos.y, yaw), start_cost):
+            return
+        if self.cooperation.wall_recovery_status:
+            self.note(self.cooperation.wall_recovery_status)
+            return
 ''')
                     if home is not None:
                         node.body.remove(home)
@@ -189,7 +252,7 @@ if peer_blocked:
         self.note("Peer blocks the route; no alternate outward approach is reachable")
         return
 if not mask.any():
-    if self.try_local_reposition(now, pos, reachable):
+    if self.try_local_reposition(now, (pos.x, pos.y, yaw), reachable, start_cost):
         return
     approach_count = int(self.candidates().sum())
     if approach_count:
@@ -244,6 +307,12 @@ if not mask.any():
                     call.keywords.append(ast.keyword(arg='allowed_connected', value=expr))
         elif node.name == 'finish':
             node.body[0:0] = statements('self.cooperation.release()')
+            for item in ast.walk(node):
+                if (isinstance(item, ast.Assign)
+                        and any(ast.unparse(t) == 'self.next_goal' for t in item.targets)
+                        and ast.unparse(item.value) == 'now + 10.0'):
+                    item.value = ast.parse(
+                        'now + (0.1 if self.cooperation.route_retry else 10.0)', mode='eval').body
             self.counts['finish'] += 1
         elif node.name == 'no_frontier':
             node.body[0:0] = statements('''
@@ -274,9 +343,7 @@ if not peer_blocked and self.cooperation.approaches.needs_reposition(self.goal, 
     self.goal = self.cooperation.choose_open_area(
         self, (pos.x, pos.y), args.radius, reachable, connected_candidates)
     if self.goal is None:
-        tried = len(self.cooperation.approaches.reposition_sites)
-        self.note(f"No untried nearby reposition route ({tried} attempted); holding")
-        return
+        return self.try_nearby_escape(now, (pos.x, pos.y, yaw), reachable, start_cost)
     self.get_logger().info(f"Repositioning in open space at ({self.goal[0]:.2f}, {self.goal[1]:.2f}) m")
 ''') if self.use_retry_sites else []
             return statements(f'''
@@ -484,6 +551,25 @@ def retreat_trees(folder: Path) -> None:
             ET.ElementTree(root).write(folder/f"yield_{direction}{suffix}_nav.xml", encoding="unicode")
 
 
+def alternate_trees(folder: Path) -> None:
+    """Compute one path through the detour and the unchanged destination."""
+    for mode, controller, checker in (
+        ('frontier', 'FollowPath', 'explore_goal_checker'),
+        ('home', 'HomeFollowPath', 'home_goal_checker'),
+    ):
+        root = ET.Element('root', BTCPP_format='4', main_tree_to_execute='MainTree')
+        bt = ET.SubElement(root, 'BehaviorTree', ID='MainTree')
+        sequence = ET.SubElement(bt, 'Sequence', name='FollowAlternateRoute')
+        ET.SubElement(sequence, 'ComputePathThroughPoses', goals='{goals}', path='{path}',
+                      planner_id='GridBased', error_code_id='{compute_path_error_code}',
+                      error_msg='{compute_path_error_msg}')
+        ET.SubElement(sequence, 'FollowPath', path='{path}', controller_id=controller,
+                      goal_checker_id=checker, progress_checker_id='progress_checker',
+                      error_code_id='{follow_path_error_code}', error_msg='{follow_path_error_msg}')
+        ET.indent(root, space='  ')
+        ET.ElementTree(root).write(folder/f'alternate_{mode}.xml', encoding='unicode')
+
+
 def steer_profile(config: dict, robot: str) -> None:
     """Prefer rolling arcs and avoid repeatedly asking for sub-deadband speed."""
     server = config['controller_server']['ros__parameters']
@@ -628,6 +714,11 @@ def prepare(root: Path | str, robot: str) -> Path:
         behaviors.setdefault(name, {})['minimum_speed'] = min(ROLLING_VELOCITY_M_S, RETREAT_SPEED)
     # Normalize behavior-tree paths without touching hardware calibration.
     nav = config['bt_navigator']['ros__parameters']
+    navigators = nav.setdefault('navigators', ['navigate_to_pose'])
+    if 'navigate_through_poses' not in navigators:
+        navigators.append('navigate_through_poses')
+    nav.setdefault('navigate_through_poses', {'plugin': 'nav2_bt_navigator::NavigateThroughPosesNavigator'})
+    config.get('planner_server', {}).get('ros__parameters', {})['allow_partial_planning'] = False
     for key in ('default_nav_to_pose_bt_xml', 'default_nav_through_poses_bt_xml'):
         if nav.get(key):
             name = Path(nav[key]).name
@@ -655,6 +746,7 @@ def prepare(root: Path | str, robot: str) -> Path:
             guard_backup(folder/name)
     reposition_tree(folder/'exploration_nav.xml', folder/'reposition_nav.xml')
     retreat_trees(folder)
+    alternate_trees(folder)
     overlay = folder/'frontier_overlay.py'
     if overlay.is_file():
         code = overlay.read_text()

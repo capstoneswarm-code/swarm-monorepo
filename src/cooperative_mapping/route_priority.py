@@ -6,6 +6,45 @@ import numpy as np
 from core import Grid, separation_mask
 
 
+def detour_waypoint(
+    reachable: np.ndarray, geometry: tuple, start: tuple, goal: tuple,
+    failed_path: list[tuple], peer_pose: list | None = None, peer_path: list | None = None,
+) -> tuple[float, float, float] | None:
+    """Select a waypoint in the connected component, off the failed path."""
+    rows, cols = np.nonzero(reachable)
+    res, ox, oy, yaw = geometry
+    dx, dy = start[0]-ox, start[1]-oy
+    c, s = math.cos(yaw), math.sin(yaw)
+    gx, gy = goal[0]-ox, goal[1]-oy
+    goal_col = math.floor((c*gx+s*gy)/res)
+    goal_row = math.floor((-s*gx+c*gy)/res)
+    if (not 0 <= goal_row < reachable.shape[0] or not 0 <= goal_col < reachable.shape[1]
+            or not reachable[goal_row, goal_col]):
+        return None
+    col, row = (c*dx+s*dy)/res, (-s*dx+c*dy)/res
+    nearby = (abs(rows+0.5-row) <= 2.0/res) & (abs(cols+0.5-col) <= 2.0/res)
+    xy = Grid(np.zeros((1, 1), dtype=np.int8), *geometry).points(rows[nearby], cols[nearby])
+    if not len(xy) or len(failed_path) < 2:
+        return None
+    offset = np.full(len(xy), np.inf)
+    for a, b in zip(failed_path, failed_path[1:]):
+        ray = np.asarray(b)-a
+        relative = xy-a
+        projection = np.clip(relative @ ray / max(float(ray @ ray), 1e-12), 0.0, 1.0)
+        np.minimum(offset, np.linalg.norm(relative-projection[:, None]*ray, axis=1), out=offset)
+    from_start = np.linalg.norm(xy-start[:2], axis=1)
+    to_goal = np.linalg.norm(xy-goal[:2], axis=1)
+    allowed = (offset >= 0.35) & (from_start >= 0.45) & (from_start <= 2.0) & (to_goal >= 0.35)
+    if peer_pose is not None:
+        allowed &= np.linalg.norm(xy-peer_pose[:2], axis=1) >= 1.0
+    if not allowed.any():
+        return None
+    score = (from_start+to_goal-0.3*np.minimum(offset, 0.80)
+             + crossing_cost(xy[:, 0], xy[:, 1], start[:2], peer_path))
+    x, y = xy[int(np.argmin(np.where(allowed, score, np.inf)))]
+    return float(x), float(y), math.atan2(goal[1]-y, goal[0]-x)
+
+
 class PeerRouteBlock:
     """Remember rejected routes until either robot changes position."""
 

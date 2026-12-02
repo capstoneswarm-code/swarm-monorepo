@@ -16,7 +16,7 @@ from motion_policy import (
     PEER_BLOCKED, PEER_PIVOT_MARGIN, PEER_RETREAT_MARGIN, PEER_TRAVEL_MARGIN, RETREAT_DISTANCE,
 )
 from retry_selection import ApproachHistory, open_area_goal, straight_retreat
-from route_priority import PeerRouteBlock
+from route_priority import PeerRouteBlock, detour_waypoint
 from wall_escape import SHORT_RETREAT_M, WallEscape, closest_return, outer_stop_clear
 
 
@@ -59,6 +59,12 @@ class Cooperation:
         self.no_motion_success = False
         self.local_pose_missing_since: float | None = None
         self.reposition_visited = deque(maxlen=8)
+        self.nearby_escape_requested = False
+        self.active_path: list[tuple[float, float]] = []
+        self.route_retry: tuple | None = None
+        self.is_detour = False
+        self.detours_tried: list[tuple] = []
+        self.detour_anchor: tuple | None = None
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.publisher = node.create_publisher(String, '/swarm/reservation', 10)
         self.subscription = node.create_subscription(String, '/swarm/peer', self.on_peer, qos)
@@ -106,13 +112,19 @@ class Cooperation:
         data = dict(robot=self.robot, run_id=self.run_id, goal=self.goal, kind=self.kind, token=self.token)
         self.publisher.publish(String(data=json.dumps(data, allow_nan=False)))
 
-    def send_goal(self, client, request, explorer, **kwargs):
-        p, q = request.pose.pose.position, request.pose.pose.orientation
+    def send_goal(self, client, request, explorer, *, destination=None, **kwargs):
+        pose = request.pose if destination is None else destination
+        p, q = pose.pose.position, pose.pose.orientation
         self.goal = [p.x, p.y, math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))]
         self.kind = ('escape' if self.wall_move is not None
                      else 'home' if getattr(explorer, 'returning_home', False)
                      else 'yield' if self.yielding else 'explore')
         self.navigation_start = self.position(getattr(explorer, 'live_pose', lambda: None)())
+        self.active_path = []
+        if self.kind not in ('escape', 'yield'):
+            self.route_retry = None
+        self.is_detour = destination is not None
+        self.nearby_escape_requested = False
         self.no_motion_success = False
         self.local_pose_missing_since = None
         self.token = uuid4().hex
@@ -122,6 +134,31 @@ class Cooperation:
             self.pending = (client, request, kwargs, future, time.monotonic())
             return future
         return client.send_goal_async(request, **kwargs)
+
+    def observe_path(self, points: list[tuple[float, float]]) -> None:
+        if (self.goal is not None and len(points) >= 2
+                and all(math.isfinite(v) for p in points for v in p)
+                and math.dist(points[-1], self.goal[:2]) <= 0.15):
+            self.active_path = points
+
+    def choose_detour(self, reachable, geometry, pose, start_cost):
+        if self.route_retry is None or reachable is None or start_cost is None or start_cost >= 253:
+            return None
+        target, failed_path, kind = self.route_retry
+        peer = self.active_peer()
+        if peer and kind == 'explore':
+            if (peer.get('goal') and peer.get('kind') in ('explore', 'yield')
+                    and math.dist(target[:2], peer['goal'][:2]) < SEPARATION):
+                return None
+            if peer.get('pose') and math.dist(target[:2], peer['pose'][:2]) < 1.0:
+                return None
+        waypoint = detour_waypoint(reachable, geometry, pose, target, failed_path,
+                                   peer.get('pose') if peer else None, self.peer_route())
+        if waypoint is None:
+            return None
+        self.route_retry = None
+        self.detours_tried.append(target[:2])
+        return waypoint, target, kind
 
     def tick(self):
         self.publish()
@@ -160,6 +197,8 @@ class Cooperation:
         self.reposition_start = None
         self.pending = None
         self.local_pose_missing_since = None
+        self.active_path = []
+        self.is_detour = False
         self.goal = self.kind = self.token = None
         self.publish()
 
@@ -256,11 +295,35 @@ class Cooperation:
 
         blocked_direction = self.approaches.last_blocked_goal or explorer.goal
         self.approaches.at(*robot)
-        goal = open_area_goal(explorer.grid, explorer.geometry, robot, radius, blocked_direction,
-                              tuple(self.approaches.reposition_sites), allowed)
+        args = (explorer.grid, explorer.geometry, robot, radius, blocked_direction,
+                tuple(self.approaches.reposition_sites), allowed)
+        goal = open_area_goal(*args)
+        if goal is None:
+            goal = open_area_goal(*args, min_distance=0.35)
         if goal is not None:
             self.reposition_start = robot
         return goal
+
+    def choose_nearby_escape(self, explorer, pose, radius, reachable, start_cost):
+        """Check the physical footprint when normal planning finds no destination."""
+        self.nearby_escape_requested = True
+        now = time.monotonic()
+        prefix = f'No connected reposition route (start cost {start_cost})'
+        if self.wall_scan is None or now-self.wall_scan[0] >= WALL_SCAN_MAX_AGE_S:
+            self.wall_recovery_status = f'{prefix}; waiting for a fresh scan for escape'
+            return None
+        if now-explorer.cost_received > 2.0:
+            self.wall_recovery_status = f'{prefix}; waiting for a fresh global costmap'
+            return None
+        scan = self.wall_scan[1]
+        move = self.wall.choose(explorer.costs, explorer.cost_geometry, pose, radius,
+                                scan=scan, reachable=reachable)
+        if move is None:
+            self.wall_recovery_status = f'{prefix}; {self.wall.rejection}; {closest_return(scan)}'
+            return None
+        self.wall_move = pose, move[1], move[2]
+        self.reposition_start = pose[:2]
+        return move
 
     def observe_wall_scan(self, points, received: float, radius: float) -> None:
         if self.wall_scan is not None and received <= self.wall_scan[0]:
@@ -282,6 +345,8 @@ class Cooperation:
     def choose_wall_escape(self, explorer, pose: tuple, radius: float, start_cost: int | None):
         self.wall_recovery_status = ''
         self.approaches.at(*pose[:2])
+        if self.nearby_escape_requested and self.wall_stop_at is None:
+            return None
         if self.wall_stop_at is not None and math.dist(self.wall_stop_at, pose[:2]) >= 0.40:
             self.clear_wall_stop()
         scan = None
@@ -378,6 +443,16 @@ class Cooperation:
             return
         if self.kind not in ('explore', 'yield', 'home'):
             return
+        if (not reached and robot is not None and self.goal is not None
+                and self.kind in ('explore', 'home') and self.reposition_start is None
+                and not self.is_detour and self.active_path
+                and (code in (105, 106)
+                     or cancel_reason in ('repeated Collision Monitor stops', 'goal timeout'))):
+            if self.detour_anchor is None or math.dist(self.detour_anchor, robot) >= 0.40:
+                self.detour_anchor = robot
+                self.detours_tried.clear()
+            if not any(math.dist(self.goal[:2], prior) < 0.20 for prior in self.detours_tried):
+                self.route_retry = tuple(self.goal), list(self.active_path), self.kind
         start = self.reposition_start or self.navigation_start
         progress = start is not None and robot is not None and math.dist(start, robot) >= 0.12
         self.no_motion_success = reached and start is not None and robot is not None and not progress
