@@ -29,6 +29,7 @@ class Cooperation:
         self.pending = None
         self.approaches = ApproachHistory()
         self.reposition_start = None
+        self.yielding = False
         self.navigation_start = None
         self.no_motion_success = False
         self.reposition_visited = deque(maxlen=8)
@@ -71,12 +72,13 @@ class Cooperation:
     def send_goal(self, client, request, explorer, **kwargs):
         p, q = request.pose.pose.position, request.pose.pose.orientation
         self.goal = [p.x, p.y, math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))]
-        self.kind = 'home' if getattr(explorer, 'returning_home', False) else 'explore'
+        self.kind = ('home' if getattr(explorer, 'returning_home', False)
+                     else 'yield' if self.yielding else 'explore')
         self.navigation_start = self.position(getattr(explorer, 'live_pose', lambda: None)())
         self.no_motion_success = False
         self.token = uuid4().hex
         self.publish()
-        if self.kind == 'explore' and self.active_peer():
+        if self.kind in ('explore', 'yield') and self.active_peer():
             future = Future()
             self.pending = (client, request, kwargs, future, time.monotonic())
             return future
@@ -91,7 +93,11 @@ class Cooperation:
         acknowledged = peer and peer.get('seen_intent') == self.token
         conflict = peer and peer.get('kind') == 'explore' and must_yield(
             self.robot, peer['robot'], self.goal, peer.get('goal'), SEPARATION)
-        if conflict or time.monotonic()-started > 3.0:
+        if peer and self.kind == 'yield':
+            conflict = peer.get('kind') == 'yield' and self.robot == 'swarm1'
+            acknowledged = acknowledged and peer.get('peer_held_for') == self.token
+        timeout = 4.0 if self.kind == 'yield' else 3.0
+        if conflict or time.monotonic()-started > timeout:
             self.pending = None
             future.set_result(SimpleNamespace(accepted=False))
         elif acknowledged:
@@ -107,6 +113,7 @@ class Cooperation:
             inner.add_done_callback(relay)
 
     def release(self):
+        self.yielding = False
         self.reposition_start = None
         self.pending = None
         self.goal = self.kind = self.token = None
@@ -117,11 +124,41 @@ class Cooperation:
         if not peer:
             return mask, False
         result = mask
-        if peer.get('kind') == 'explore' and peer.get('goal') is not None:
+        if peer.get('kind') in ('explore', 'yield') and peer.get('goal') is not None:
             result = separation_mask(result, geometry, peer['goal'], SEPARATION)
         if peer.get('pose') is not None:
             result = separation_mask(result, geometry, peer['pose'], 1.0)
         return result, bool(mask.any() and not result.any())
+
+    def peer_route(self):
+        peer = self.active_peer()
+        if not peer or peer.get('kind') != 'explore':
+            return None
+        if peer.get('route'):
+            return peer['route']
+        if peer.get('pose') and peer.get('goal'):
+            return [peer['pose'][:2], peer['goal'][:2]]
+        return None
+
+    def choose_peer_yield(self, explorer, robot, radius, reachable, connected_candidates):
+        peer = self.active_peer()
+        if not peer or peer.get('kind') != 'explore' or not peer.get('pose'):
+            return None
+        distance = math.dist(robot, peer['pose'][:2])
+        if not (radius+peer['radius']+0.18 < distance <= radius+peer['radius']+0.62):
+            return None
+
+        def allowed(mask, geometry):
+            connected = connected_candidates(mask, geometry, reachable, explorer.cost_geometry)
+            eligible, _ = self.filter(connected, geometry)
+            return separation_mask(eligible, geometry, peer['pose'], distance+0.30)
+
+        goal = open_area_goal(explorer.grid, explorer.geometry, robot, radius, peer['pose'],
+                              tuple(self.reposition_visited), allowed)
+        if goal is not None:
+            self.reposition_start = robot
+            self.yielding = True
+        return goal
 
     def choose_open_area(self, explorer, robot, radius, reachable, connected_candidates):
         def allowed(mask, geometry):
@@ -143,7 +180,7 @@ class Cooperation:
         return p.x, p.y
 
     def observe_result(self, explorer, reached: bool, code: int, pose) -> None:
-        if self.kind != 'explore':
+        if self.kind not in ('explore', 'yield'):
             return
         robot = self.position(pose)
         start = self.reposition_start or self.navigation_start

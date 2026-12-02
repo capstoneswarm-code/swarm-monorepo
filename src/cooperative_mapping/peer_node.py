@@ -25,6 +25,7 @@ from core import Grid, MAX_BODY, SEPARATION, agreement, inverse, merge, near_tra
 from distributed import ScanMatcher, compose, consensus
 from diagnostics import Diagnostics
 from inspection import Inspector, pose_state
+from route_priority import remaining_route
 
 PROTOCOL = 2
 POSE_TTL = 0.9
@@ -67,6 +68,8 @@ class PeerNode(Node):
         self.last_pair = None
         self.mode = "Waiting for local SLAM"
         self.guard_status = ""
+        self.guard_hold = None
+        self.guard_hold_at = -math.inf
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         sensor = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.map_pub = self.create_publisher(OccupancyGrid, "/swarm/merged_map", qos)
@@ -76,6 +79,7 @@ class PeerNode(Node):
         self.create_subscription(LaserScan, "/scan", self.on_scan, sensor)
         self.create_subscription(String, "/swarm/reservation", self.on_intent, 10)
         self.create_subscription(String, "/swarm/guard", self.on_guard, qos)
+        self.create_subscription(String, "/swarm/yield_hold", self.on_guard_hold, 1)
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
         self.create_timer(0.10, self.publish_state)
@@ -148,12 +152,19 @@ class PeerNode(Node):
 
     def state(self) -> dict:
         now = time.monotonic()
+        intent = self.intent if now-self.intent_at < 1.0 else None
+        if intent and intent.get("goal") and self.output:
+            plan = self.debug.state().get("navigation") or {}
+            route = remaining_route(plan.get("points"), self.pose, intent["goal"])
+        else:
+            route = None
         remote_intent = (self.remote or {}).get("intent")
         return dict(protocol=PROTOCOL, robot=self.robot, run_id=self.run_id,
                     radius=self.radius, revision=self.packet["revision"] if self.packet else None,
                     map_age=now-self.raw_at if self.packet else None,
                     pose=self.pose if now-self.pose_at < 0.35 else None,
-                    intent=self.intent if now-self.intent_at < 1.0 else None,
+                    intent=intent, route=route,
+                    held_for=self.guard_hold if now-self.guard_hold_at < 0.4 else None,
                     seen_intent=remote_intent.get("token") if remote_intent and now-self.peer_at < POSE_TTL else None,
                     alignment=self.alignment if self.owner else None,
                     accepted=self.output["alignment"]["id"] if self.output else None,
@@ -165,6 +176,11 @@ class PeerNode(Node):
         if msg.header.frame_id == "map":
             with self.lock:
                 self.raw_msg = msg, time.monotonic()
+
+    def on_guard_hold(self, msg: String) -> None:
+        with self.lock:
+            self.guard_hold = msg.data or None
+            self.guard_hold_at = time.monotonic()
 
     def on_guard(self, msg: String) -> None:
         self.guard_status = msg.data
@@ -412,15 +428,26 @@ class PeerNode(Node):
             self.registered |= self.output is not None
             fresh = bool(state and now-self.peer_at < POSE_TTL)
             intent = state.get("intent") if fresh else None
+            own = self.intent if now-self.intent_at < 1.0 else None
             info = dict(robot=self.peer, registered=self.registered, ready=paired,
                         local_pose=self.pose, pose=None, goal=None, kind=None, separation_m=SEPARATION,
-                        exploring=bool(intent and intent.get("kind") == "explore"),
+                        exploring=bool(intent and intent.get("kind") in ("explore", "yield")),
+                        local_kind=own.get("kind") if own else None,
+                        local_token=own.get("token") if own else None,
+                        peer_held_for=state.get("held_for") if paired else None,
                         seen_intent=state.get("seen_intent") if fresh else None)
             if paired:
                 if pose_ok(state["pose"]):
                     info.update(pose=compose(output["pose"], state["pose"]), radius=state["radius"])
                 if intent and pose_ok(intent["goal"]):
-                    info.update(goal=compose(output["pose"], intent["goal"]), kind=intent["kind"])
+                    info.update(goal=compose(output["pose"], intent["goal"]), kind=intent["kind"],
+                                peer_token=intent.get("token"))
+                    route = state.get("route")
+                    if (isinstance(route, list) and 2 <= len(route) <= 33
+                            and all(isinstance(p, list) and len(p) == 2 and
+                                    all(type(v) in (int, float) and math.isfinite(v) for v in p)
+                                    for p in route)):
+                        info["route"] = transform(route, output["pose"]).tolist()
             if paired:
                 count = output["alignment"]["closures"]
                 mode = (f"Shared map · reciprocal SLAM constraints accepted: {count}"

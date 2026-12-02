@@ -43,12 +43,12 @@ supervise the first run and confirm the displayed alignment before relying on it
 ## Install
 
 1. Stop the old cooperative or standalone launches on both Pis.
-2. Copy `cooperative_mapping_v8.zip` into `~/Downloads` on **both** Pis.
+2. Copy `cooperative_mapping_v9.zip` into `~/Downloads` on **both** Pis.
 3. On each Pi:
 
 ```bash
 cd ~/Documents/swarm-mono
-python3 -m zipfile -e ~/Downloads/cooperative_mapping_v8.zip src/
+python3 -m zipfile -e ~/Downloads/cooperative_mapping_v9.zip src/
 sudo apt install python3-opencv python3-scipy python3-numpy python3-yaml openssh-client
 python3 -m unittest discover -s src/cooperative_mapping -v
 ```
@@ -191,3 +191,18 @@ away, the explorer tries open-space repositioning even if the costmap has
 updated. Repositioning uses a short-lookahead Nav2 controller, capped at
 0.18 m/s, with the same collision policies and a 0.20 m arrival tolerance.
 It plans one attempt for that spot and can select another if it fails.
+
+After map merge, the explorers give lower priority to an approach that would
+cross or pass close to the peer's current path. The peer normally advertises
+its current Nav2 plan; the candidate's approach is estimated as a straight
+segment for scoring. This preference does not make a frontier ineligible or
+guarantee that the eventual routes will be disjoint. Close-range collision and
+goal reservation checks still apply.
+
+If a robot with no available frontier is close enough to block its peer in
+an open junction, it can choose a short local pull-aside target using the
+same open-space selector. It sends the short Nav2 action only once the peer
+guard confirms that it is holding and the odometry reports it has stopped.
+The maneuver must increase separation, respects the peer reservation, and
+still uses LiDAR collision checks. If both ask to yield at once, swarm2 has
+priority. This maneuver does not route either robot home.

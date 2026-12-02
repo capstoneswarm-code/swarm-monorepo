@@ -23,6 +23,28 @@ class ExplorerPatch(ast.NodeTransformer):
         self.in_explorer = True
         node = self.generic_visit(node)
         self.in_explorer = False
+        if self.use_retry_sites:
+            node.body.extend(statements('''
+def try_peer_pull_aside(self, now, pos, reachable):
+    goal = self.cooperation.choose_peer_yield(
+        self, (pos.x, pos.y), args.radius, reachable, connected_candidates)
+    if goal is None:
+        return False
+    self.goal = goal
+    self.no_frontier_since = None
+    request = NavigateToPose.Goal()
+    request.pose = self.pose()
+    request.behavior_tree = str(Path(__file__).with_name("reposition_nav.xml"))
+    self.goal_budget_s = 20.0
+    self.status_pub.publish(String(data="Pulling aside locally for peer"))
+    self.get_logger().info("Pulling aside locally; waiting for the peer to stop")
+    self.goal_pub.publish(request.pose)
+    self._cancel_reason = ""
+    self.stop_window.start_goal(now)
+    self.future = self.cooperation.send_goal(self.navigate, request, self)
+    self.phase, self.phase_since = "nav_handle", now
+    return True
+'''))
         return node
 
     def visit_FunctionDef(self, node):
@@ -51,6 +73,13 @@ if self.future is None and not self.cooperation.dispatch_allowed():
     self.note("Waiting for a fresh peer alignment")
     return
 ''')
+            for i, statement in enumerate(node.body):
+                if (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Call)
+                        and isinstance(statement.value.func, ast.Name)
+                        and statement.value.func.id == 'connected_candidates'):
+                    node.body[i+1:i+1] = statements(
+                        'if not mask.any() and self.try_peer_pull_aside(now, pos, reachable):\n    return')
+                    break
             self.counts['step'] += 1
         elif node.name == 'advance':
             for block in ast.walk(node):
@@ -101,6 +130,8 @@ if self.cooperation.peer_exploring():
                 x, y = (ast.unparse(x) for x in node.value.args[2:4])
                 arg = ast.parse(f'self.cooperation.approaches.at({x}, {y})', mode='eval').body
                 node.value.keywords.append(ast.keyword(arg='retry_sites', value=arg))
+                peer_route = ast.parse('self.cooperation.peer_route()', mode='eval').body
+                node.value.keywords.append(ast.keyword(arg='peer_route', value=peer_route))
             defer = statements('''
 if self.cooperation.approaches.needs_reposition(self.goal, self.cost_revision):
     self.goal = self.cooperation.choose_open_area(
@@ -110,9 +141,11 @@ if self.cooperation.approaches.needs_reposition(self.goal, self.cost_revision):
         return
     self.get_logger().info(f"Repositioning in open space at ({self.goal[0]:.2f}, {self.goal[1]:.2f}) m")
 ''') if self.use_retry_sites else []
+            pull_aside = 'if self.try_peer_pull_aside(now, pos, reachable): return' if self.use_retry_sites else 'pass'
             return statements(f'''
 {name}, peer_reserved_all = self.cooperation.filter({name}, self.geometry)
 if peer_reserved_all:
+    {pull_aside}
     self.no_frontier_since = None
     self.note("Waiting: peer reserved the remaining frontiers")
     return
@@ -151,11 +184,15 @@ def patch_explorer(source):
         original = ast.unparse(function)
         if 'if longer.any():' not in original or 'best = int(np.argmin' not in original:
             raise ValueError('Unexpected frontier scoring layout')
-        body = original.replace('robot_yaw=0.0):', 'robot_yaw=0.0, *, retry_sites=()):', 1)
+        body = original.replace('robot_yaw=0.0):', 'robot_yaw=0.0, *, retry_sites=(), peer_route=None):', 1)
         if body == original:
             raise ValueError('Unexpected frontier scoring signature')
-        body = body.replace('if longer.any():', 'if longer.any() and not retry_sites:', 1)
+        body = body.replace('if longer.any():', 'if longer.any() and not retry_sites and not peer_route:', 1)
         body = body.replace('    best = int(np.argmin', '    if retry_sites:\n        score += retry_penalty(xs, ys, retry_sites) + np.where(distance < 1.5, 1.5, 0.0)\n    best = int(np.argmin', 1)
+        body = body.replace('    best = int(np.argmin',
+            '    if peer_route:\n        score += crossing_cost(xs, ys, (robot_x, robot_y), peer_route)\n'
+            '        if not retry_sites:\n            score += np.where(distance < 1.5, 1.5, 0.0)\n'
+            '    best = int(np.argmin', 1)
         tree.body[tree.body.index(function)] = ast.parse(body).body[0]
         patch.use_retry_sites = True
     tree = patch.visit(tree)
@@ -170,7 +207,7 @@ def patch_explorer(source):
             and isinstance(tree.body[i].value, ast.Constant) and isinstance(tree.body[i].value.value, str)
             or isinstance(tree.body[i], ast.ImportFrom) and tree.body[i].module == '__future__'):
         i += 1
-    tree.body[i:i] = statements('from cooperative_hooks import Cooperation\nfrom retry_selection import retry_penalty')
+    tree.body[i:i] = statements('from cooperative_hooks import Cooperation\nfrom retry_selection import retry_penalty\nfrom route_priority import crossing_cost')
     ast.fix_missing_locations(tree)
     result = ast.unparse(tree)+'\n'
     compile(result, '<cooperative explorer>', 'exec')

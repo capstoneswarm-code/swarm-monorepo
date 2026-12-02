@@ -385,6 +385,30 @@ class ReservationLifecycleTests(unittest.TestCase):
         self.assertTrue(future.result().accepted)
         self.assertEqual(client.sent, 1)
 
+    def test_pull_aside_dispatch_waits_for_stopped_peer_ack(self):
+        self.receive()
+        self.coop.yielding = True
+        class Client:
+            sent = 0
+            def send_goal_async(self, request):
+                self.sent += 1
+                future = Future()
+                future.set_result(types.SimpleNamespace(accepted=True))
+                return future
+        client = Client()
+        req = types.SimpleNamespace(pose=types.SimpleNamespace(pose=types.SimpleNamespace(
+            position=types.SimpleNamespace(x=3.0,y=0.0),
+            orientation=types.SimpleNamespace(x=0.0,y=0.0,z=0.0,w=1.0))))
+        future = self.coop.send_goal(client, req, types.SimpleNamespace(returning_home=False))
+        self.coop.peer['seen_intent'] = self.coop.token
+        self.coop.tick()
+        self.assertFalse(future.done())
+        self.assertEqual(client.sent, 0)
+        self.coop.peer['peer_held_for'] = self.coop.token
+        self.coop.tick()
+        self.assertTrue(future.result().accepted)
+        self.assertEqual(client.sent, 1)
+
     def test_corner_collision_loop_survives_in_tolerance_zero_motion_success(self):
         position = types.SimpleNamespace(x=-1.49, y=-1.73)
         pose = types.SimpleNamespace(transform=types.SimpleNamespace(translation=position))

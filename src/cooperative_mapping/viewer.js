@@ -235,6 +235,7 @@ async function render(data) {
     info.style.borderLeft = "5px solid "+colors[r.robot];
     info.textContent = r.robot + " · " + (r.online === false ? "offline / last map"
       : r.guard || (r.intent?.kind === "home" ? "returning home"
+                   : r.intent?.kind === "yield" ? "pulling aside for peer"
                    : r.intent?.goal ? "frontier reserved" : "no active goal"));
     if (r.online !== false && r.debug) {
       const debug = r.debug;

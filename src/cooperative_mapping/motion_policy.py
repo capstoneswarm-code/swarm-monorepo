@@ -25,3 +25,25 @@ def unsafe_motion(local: list, peer: list, linear: float, angular: float,
             return True
         old_distance = distance
     return False
+
+
+def yield_permissions(state: dict, robot: str) -> tuple[str | None, bool, bool]:
+    """Return (peer token to hold for, owns a yield, peer has stopped for it)."""
+    peer_token = state.get("peer_token") if state.get("kind") == "yield" else None
+    local_token = state.get("local_token") if state.get("local_kind") == "yield" else None
+    # If both request simultaneously, only swarm2 can take the first turn.
+    owns = bool(local_token and (not peer_token or robot == "swarm2"))
+    pause_for = peer_token if not owns else None
+    ready = owns and state.get("peer_held_for") == local_token
+    return pause_for, owns, ready
+
+
+def unsafe_pull_aside(local, peer, linear, angular, travel_clearance, body_clearance) -> bool:
+    """Allow a circular-footprint pivot with a confirmed stationary peer."""
+    if not (linear or angular):
+        return False
+    if math.dist(local[:2], peer[:2]) <= body_clearance:
+        return True
+    if abs(linear) <= 1e-6:
+        return False
+    return unsafe_motion(local, peer, linear, angular, travel_clearance)
