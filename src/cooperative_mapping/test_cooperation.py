@@ -461,6 +461,36 @@ class ReservationLifecycleTests(unittest.TestCase):
         self.coop.before_step(explorer)
         self.assertEqual(cancels, [1])
 
+    def test_predictive_block_latches_outside_static_margin_until_one_robot_moves(self):
+        self.receive()
+        pose = (0.0, 0.0, 0.0)
+        self.coop.peer.update(pose=[0.94, 0.0, 0.0], local_pose=pose, radius=0.14)
+        blocked_goal = (3.0, 0.0, 0.0)
+        self.coop.goal, self.coop.kind = blocked_goal, 'explore'
+        action = types.SimpleNamespace(
+            phase='nav_result', cancel_since=None,
+            _goal_handle=types.SimpleNamespace(cancel_goal_async=lambda: None))
+        self.assertFalse(self.coop.needs_peer_yield(pose, 0.14))
+        self.coop.on_guard(types.SimpleNamespace(data=self.hooks.PEER_BLOCKED))
+        self.coop.peer_blocked_since -= 0.65
+        self.coop.before_step(action)
+        self.coop.on_guard(types.SimpleNamespace(data=''))  # after Nav2 publishes zero
+        self.coop.release()
+        self.assertTrue(self.coop.needs_peer_yield(pose, 0.14))
+        grid = np.zeros((60, 100), dtype=np.int8)
+        geometry = (0.05, -1.5, -1.5, 0.0)
+        grid[:, :19] = 100  # a 45 cm retreat hits this wall, 25 cm stays clear
+        explorer = types.SimpleNamespace(grid=grid, geometry=geometry)
+        goal = self.coop.choose_peer_yield(explorer, pose, 0.14, None, None)
+        self.assertAlmostEqual(goal[0], -0.25)
+        self.assertEqual(self.coop.yield_distance, 0.25)
+        mask = np.zeros_like(grid, dtype=bool)
+        mask[30, [8, 90]] = True
+        self.assertEqual(np.flatnonzero(self.coop.outward_frontiers(mask, geometry, pose)[30]).tolist(), [8])
+        self.coop.peer['pose'] = [1.12, 0.0, 0.0]
+        self.assertFalse(self.coop.needs_peer_yield(pose, 0.14))
+        np.testing.assert_array_equal(self.coop.outward_frontiers(mask, geometry, pose), mask)
+
     def test_corner_collision_loop_survives_in_tolerance_zero_motion_success(self):
         position = types.SimpleNamespace(x=-1.49, y=-1.73)
         pose = types.SimpleNamespace(transform=types.SimpleNamespace(translation=position))

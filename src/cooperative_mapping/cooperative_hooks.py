@@ -12,12 +12,16 @@ from rclpy.qos import QoSProfile, DurabilityPolicy
 from std_msgs.msg import String
 
 from core import SEPARATION, must_yield, separation_mask
-from motion_policy import PEER_BLOCKED, PEER_PIVOT_MARGIN, PEER_RETREAT_MARGIN, PEER_TRAVEL_MARGIN
+from motion_policy import (
+    PEER_BLOCKED, PEER_PIVOT_MARGIN, PEER_RETREAT_MARGIN, PEER_TRAVEL_MARGIN, RETREAT_DISTANCE,
+)
 from retry_selection import ApproachHistory, open_area_goal, straight_retreat
-from wall_escape import WallEscape
+from route_priority import PeerRouteBlock
+from wall_escape import SHORT_RETREAT_M, WallEscape
 
 
 POSE_LOOKUP_GAP_S = 0.35
+PEER_ROUTE_CANCELED = 'Peer blocks the current route; checking for a pull-aside'
 
 
 class Cooperation:
@@ -36,7 +40,9 @@ class Cooperation:
         self.reposition_start = None
         self.yielding = False
         self.yield_direction = 0
+        self.yield_distance = RETREAT_DISTANCE
         self.yield_start = self.failed_yield = None
+        self.route_block = PeerRouteBlock()
         self.wall = WallEscape()
         self.wall_move = None
         self.wall_stop_at = None
@@ -140,6 +146,7 @@ class Cooperation:
     def release(self):
         self.yielding = False
         self.yield_direction = 0
+        self.yield_distance = RETREAT_DISTANCE
         self.yield_start = None
         self.wall_move = None
         self.reposition_start = None
@@ -175,9 +182,22 @@ class Cooperation:
                     and math.dist(pose[:2], peer['pose'][:2])
                     <= radius+peer['radius']+PEER_TRAVEL_MARGIN)
 
+    def needs_peer_yield(self, pose: tuple | list, radius: float) -> bool:
+        peer = self.active_peer()
+        if not peer or not peer.get('pose'):
+            return False
+        blocked = self.route_block.active(pose, peer['pose'])
+        return blocked or self.peer_is_close(pose, radius)
+
+    def outward_frontiers(self, mask, geometry, pose):
+        peer = self.active_peer()
+        if not peer or not peer.get('pose'):
+            return mask
+        return self.route_block.alternatives(mask, geometry, pose, peer['pose'])
+
     def choose_peer_yield(self, explorer, pose, radius, reachable, connected_candidates):
         peer = self.active_peer()
-        if not peer or peer.get('kind') == 'yield' or not self.peer_is_close(pose, radius):
+        if not peer or peer.get('kind') == 'yield' or not self.needs_peer_yield(pose, radius):
             return None
         robot, other = pose[:2], tuple(peer['pose'][:2])
         distance = math.dist(robot, other)
@@ -192,7 +212,11 @@ class Cooperation:
                 return None
             self.failed_yield = None
 
-        retreat = straight_retreat(explorer.grid, explorer.geometry, pose, peer['pose'], radius)
+        length = RETREAT_DISTANCE
+        retreat = straight_retreat(explorer.grid, explorer.geometry, pose, peer['pose'], radius, length)
+        if retreat is None:
+            length = SHORT_RETREAT_M
+            retreat = straight_retreat(explorer.grid, explorer.geometry, pose, peer['pose'], radius, length)
         if retreat is not None:
             goal, direction = retreat
         elif reachable is not None and distance > footprint+PEER_PIVOT_MARGIN:
@@ -200,10 +224,11 @@ class Cooperation:
             # Keep away from the stopped peer without applying the 2.05 m goal gap.
             def allowed(mask, geometry):
                 eligible = connected_candidates(mask, geometry, reachable, explorer.cost_geometry)
-                return separation_mask(eligible, geometry, peer['pose'], distance+0.30)
+                eligible = self.route_block.alternatives(eligible, geometry, pose, peer['pose'])
+                return separation_mask(eligible, geometry, peer['pose'], distance+0.25)
 
             goal = open_area_goal(explorer.grid, explorer.geometry, robot, radius, other,
-                                  tuple(self.reposition_visited), allowed)
+                                  tuple(self.reposition_visited), allowed, min_distance=0.40)
             direction = 0
         else:
             return None
@@ -211,6 +236,7 @@ class Cooperation:
         if goal is not None:
             self.yield_start = pose, other
             self.yield_direction = direction
+            self.yield_distance = length
             self.reposition_start = robot
             self.yielding = True
         return goal
@@ -260,6 +286,10 @@ class Cooperation:
     def observe_result(self, explorer, reached: bool, code: int, pose,
                        cancel_reason: str = '') -> None:
         robot = self.position(pose)
+        if cancel_reason == PEER_ROUTE_CANCELED and robot is not None and self.goal is not None:
+            peer = self.active_peer()
+            if peer and peer.get('pose'):
+                self.route_block.remember(robot, peer['pose'], self.goal)
         if cancel_reason == 'repeated Collision Monitor stops' and robot is not None:
             self.wall_stop_at = robot
         if self.kind == 'escape' and self.wall_move is not None:
@@ -331,7 +361,10 @@ class Cooperation:
             reason = 'Holding still for the peer pull-aside'
         elif (self.kind != 'escape' and peer.get('pose') and self.peer_blocked_since is not None
                 and now-self.peer_blocked_since >= 0.6):
-            reason = 'Peer blocks the current route; checking for a pull-aside'
+            reason = PEER_ROUTE_CANCELED
+            local = peer.get('local_pose') or self.navigation_start
+            if local is not None and self.goal is not None:
+                self.route_block.remember(local, peer['pose'], self.goal)
         elif (self.kind == 'explore' and peer.get('kind') == 'explore'
               and must_yield(self.robot, peer['robot'], self.goal, peer.get('goal'), SEPARATION)):
             reason = 'Goal conflict within 2.05 m: yielding to swarm1 and choosing again'

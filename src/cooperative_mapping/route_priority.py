@@ -1,5 +1,50 @@
 """Rank frontier approaches against the peer's route in a shared map frame."""
+import math
+
 import numpy as np
+
+from core import Grid, separation_mask
+
+
+class PeerRouteBlock:
+    """Remember rejected routes until either robot changes position."""
+
+    def __init__(self) -> None:
+        self.anchor: tuple | None = None
+        self.goals: list[tuple] = []
+
+    def active(self, local: tuple | list, peer: tuple | list) -> bool:
+        if self.anchor is None:
+            return False
+        before, other_before = self.anchor
+        if math.dist(local[:2], before) >= 0.14 or math.dist(peer[:2], other_before) >= 0.14:
+            self.anchor = None
+            self.goals.clear()
+            return False
+        return True
+
+    def remember(self, local: tuple | list, peer: tuple | list, goal: tuple | list) -> None:
+        if not self.active(local, peer):
+            self.anchor = tuple(local[:2]), tuple(peer[:2])
+        site = tuple(goal[:2])
+        if site not in self.goals:
+            # Keep each failed area for this encounter, even if SLAM redraws the grid.
+            self.goals.append(site)
+
+    def alternatives(self, mask: np.ndarray, geometry: tuple, local: tuple | list,
+                     peer: tuple | list) -> np.ndarray:
+        """Only retry outward bearings while the same encounter is blocking progress."""
+        if not self.active(local, peer):
+            return mask
+        result = mask.copy()
+        for site in self.goals:
+            result = separation_mask(result, geometry, site, 0.35)
+        rows, cols = np.nonzero(result)
+        points = Grid(np.zeros((1, 1), dtype=np.int8), *geometry).points(rows, cols)
+        start = np.asarray(local[:2])
+        toward = (points-start) @ (np.asarray(peer[:2])-start) > 0.0
+        result[rows[toward], cols[toward]] = False
+        return result
 
 
 def remaining_route(points, position, goal):

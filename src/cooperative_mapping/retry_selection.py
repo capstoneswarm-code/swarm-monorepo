@@ -7,7 +7,8 @@ from motion_policy import RETREAT_DISTANCE, away_component
 
 
 def straight_retreat(grid: np.ndarray, geometry: tuple, pose: tuple, peer: list,
-                     radius: float) -> tuple[tuple[float, float, float], int] | None:
+                     radius: float, distance: float = RETREAT_DISTANCE
+                     ) -> tuple[tuple[float, float, float], int] | None:
     """Find an outward heading with a known-free swept footprint along it."""
     res, ox, oy, yaw = geometry
     x, y, heading = pose
@@ -15,7 +16,7 @@ def straight_retreat(grid: np.ndarray, geometry: tuple, pose: tuple, peer: list,
     u = (c*(x-ox)+s*(y-oy))/res
     v = (-s*(x-ox)+c*(y-oy))/res
     r0, c0 = math.floor(v), math.floor(u)
-    pad = math.ceil((RETREAT_DISTANCE+radius+0.05)/res)+2
+    pad = math.ceil((distance+radius+0.05)/res)+2
     r0, r1 = max(0, r0-pad), min(grid.shape[0], r0+pad+1)
     c0, c1 = max(0, c0-pad), min(grid.shape[1], c0+pad+1)
     if r0 >= r1 or c0 >= c1:
@@ -26,8 +27,8 @@ def straight_retreat(grid: np.ndarray, geometry: tuple, pose: tuple, peer: list,
     for direction in (1, -1):
         if away_component(pose, peer, direction) < 0.5:
             continue
-        du = direction * math.cos(heading-yaw)*RETREAT_DISTANCE/res
-        dv = direction * math.sin(heading-yaw)*RETREAT_DISTANCE/res
+        du = direction * math.cos(heading-yaw)*distance/res
+        dv = direction * math.sin(heading-yaw)*distance/res
         if (min(u, u+du) < margin or max(u, u+du) > grid.shape[1]-margin
                 or min(v, v+dv) < margin or max(v, v+dv) > grid.shape[0]-margin):
             continue
@@ -35,8 +36,8 @@ def straight_retreat(grid: np.ndarray, geometry: tuple, pose: tuple, peer: list,
         travel = np.clip((dx*du+dy*dv)/(du*du+dv*dv), 0.0, 1.0)
         swept = (dx-travel*du)**2+(dy-travel*dv)**2 <= margin**2
         if not np.any(swept & (grid[r0:r1, c0:c1] != 0)):
-            return (x+direction*RETREAT_DISTANCE*math.cos(heading),
-                    y+direction*RETREAT_DISTANCE*math.sin(heading), heading), direction
+            return (x+direction*distance*math.cos(heading),
+                    y+direction*distance*math.sin(heading), heading), direction
     return None
 
 
@@ -111,6 +112,8 @@ def open_area_goal(
     failed_goal: tuple,
     visited: tuple,
     allow_candidates,
+    *,
+    min_distance: float = 0.70,
 ) -> tuple | None:
     """Choose a nearby known-free, footprint-clear target accepted by the costmap."""
     from scipy import ndimage
@@ -138,7 +141,7 @@ def open_area_goal(
     u, v = (cols+0.5)*res, (rows+0.5)*res
     xs, ys = crop_x+c*u-s*v, crop_y+s*u+c*v
     d = np.hypot(xs-x, ys-y)
-    mask = free & (clearance >= radius+0.07) & (d >= 0.70) & (d <= 1.40)
+    mask = free & (clearance >= radius+0.07) & (d >= min_distance) & (d <= 1.40)
     mask &= (xs-failed_goal[0])**2 + (ys-failed_goal[1])**2 >= 0.25**2
     for rx, ry in visited:
         mask &= (xs-rx)**2 + (ys-ry)**2 >= 0.50**2

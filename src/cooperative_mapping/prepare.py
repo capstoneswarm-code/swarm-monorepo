@@ -33,8 +33,11 @@ def try_peer_pull_aside(self, now, pose, reachable):
         self, pose, args.radius, reachable, connected_candidates)
     if goal is None:
         return False
-    tree = {1: "yield_forward_nav.xml", -1: "yield_reverse_nav.xml"}.get(
-        self.cooperation.yield_direction, "reposition_nav.xml")
+    tree = "reposition_nav.xml"
+    if self.cooperation.yield_direction:
+        name = "forward" if self.cooperation.yield_direction > 0 else "reverse"
+        suffix = "_short" if self.cooperation.yield_distance < 0.4 else ""
+        tree = f"yield_{name}{suffix}_nav.xml"
     return self.begin_cooperative_reposition(
         now, goal, "Making room for peer; waiting for the peer to stop", tree)
 
@@ -112,23 +115,34 @@ if self.future is None and self.cooperation.peer_pulling_aside():
                 if isinstance(statement, ast.If) and ast.unparse(statement.test) == 'self.home_requested':
                     home = statement
                 if isinstance(statement, ast.If) and ast.unparse(statement.test) == 'reachable is None':
-                    node.body[i:i] = statements('''
-if self.cooperation.peer_is_close((pos.x, pos.y, yaw), args.radius):
+                    recovery = statements('''
+peer_blocked = self.cooperation.needs_peer_yield((pos.x, pos.y, yaw), args.radius)
+if peer_blocked:
     if self.try_peer_pull_aside(now, (pos.x, pos.y, yaw), reachable):
         return
-    self.note("Peer is close; holding for a verified retreat or for the peer to make room")
+if not peer_blocked and self.try_wall_escape(now, (pos.x, pos.y, yaw), start_cost):
     return
-if self.try_wall_escape(now, (pos.x, pos.y, yaw), start_cost):
-    return
-''') + ([home] if home is not None else [])
+''')
                     if home is not None:
                         node.body.remove(home)
+                        home.test = ast.parse('self.home_requested and not peer_blocked', mode='eval').body
+                        recovery.append(home)
+                        i -= 1
+                    node.body[i:i] = recovery
                     break
             for i, statement in enumerate(node.body):
                 if (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Call)
                         and isinstance(statement.value.func, ast.Name)
                         and statement.value.func.id == 'connected_candidates'):
                     node.body[i+1:i+1] = statements('''
+if peer_blocked:
+    if self.cooperation.peer_is_close((pos.x, pos.y, yaw), args.radius):
+        self.note("Peer is close; no verified pull-aside yet")
+        return
+    mask = self.cooperation.outward_frontiers(mask, self.geometry, (pos.x, pos.y))
+    if not mask.any():
+        self.note("Peer blocks the route; no alternate outward approach is reachable")
+        return
 if not mask.any():
     if self.try_local_reposition(now, pos, reachable):
         return
@@ -171,8 +185,11 @@ if not mask.any():
                         stmt.value = ast.parse('self.cooperation.reached_message()', mode='eval').body
             for item in ast.walk(node):
                 if (isinstance(item, ast.Constant)
-                        and item.value == 'No frontier excluded; retry after 1 s when navigation data is fresh.'):
-                    item.value = 'No frontier excluded; retrying on the next usable navigation update.'
+                        and isinstance(item.value, str)
+                        and 'retry after 1 s when navigation data is fresh' in item.value):
+                    item.value = item.value.replace(
+                        'No frontier excluded; retry after 1 s when navigation data is fresh.',
+                        'Rechecking routes on the next usable navigation update.')
         elif node.name == 'publish_frontiers':
             for call in ast.walk(node):
                 if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
@@ -208,7 +225,7 @@ if self.cooperation.peer_exploring():
                 peer_route = ast.parse('self.cooperation.peer_route()', mode='eval').body
                 node.value.keywords.append(ast.keyword(arg='peer_route', value=peer_route))
             defer = statements('''
-if self.cooperation.approaches.needs_reposition(self.goal, self.cost_revision):
+if not peer_blocked and self.cooperation.approaches.needs_reposition(self.goal, self.cost_revision):
     self.goal = self.cooperation.choose_open_area(
         self, (pos.x, pos.y), args.radius, reachable, connected_candidates)
     if self.goal is None:
