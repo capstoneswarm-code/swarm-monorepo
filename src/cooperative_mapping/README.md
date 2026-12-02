@@ -43,12 +43,12 @@ supervise the first run and confirm the displayed alignment before relying on it
 ## Install
 
 1. Stop the old cooperative or standalone launches on both Pis.
-2. Copy `cooperative_mapping_v4.zip` into `~/Downloads` on **both** Pis.
+2. Copy `cooperative_mapping_v6.zip` into `~/Downloads` on **both** Pis.
 3. On each Pi:
 
 ```bash
 cd ~/Documents/swarm-mono
-python3 -m zipfile -e ~/Downloads/cooperative_mapping_v4.zip src/
+python3 -m zipfile -e ~/Downloads/cooperative_mapping_v6.zip src/
 sudo apt install python3-opencv python3-scipy python3-numpy python3-yaml openssh-client
 python3 -m unittest discover -s src/cooperative_mapping -v
 ```
@@ -166,3 +166,20 @@ This bundle was checked offline with the supplied launch profiles, synthetic
 map/scan geometry, and the reservation and command-gate policies. Validate
 actual registration, LiDAR visibility between the robots, and stopping
 distance on the Pis before unsupervised use.
+
+### Repeated collision recovery or IMU startup failure
+
+Cooperative navigation can run the existing Wait once per navigation action.
+After planner or controller failure, the explorer gives other approaches
+priority immediately. Approaches stay eligible; the preference clears after
+progress or success. If the only selection is the same failed approach and the
+costmap is unchanged, the explorer selects a known-free, footprint-clear
+target 0.70–1.40 m away. The target must be reachable in the global costmap
+and outside peer reservations. It goes through the normal Nav2 action and
+collision checks; exploration resumes when the robot arrives. Recent
+repositioning sites are skipped to avoid shuttling between them. If no safe
+spot remains, the robot holds. No timed cooldown was added.
+
+The cooperative bridge retries transient IMU I/O during initialization only.
+If it still reports an I2C error, shut down the Pi and power cycle the robot
+and sensor before relaunching; don't bypass the IMU or run with stale data.

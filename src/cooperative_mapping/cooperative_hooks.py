@@ -1,4 +1,5 @@
 """Small adapter for the existing explorer; no wheel/IMU/control changes."""
+from collections import deque
 from concurrent.futures import Future
 from types import SimpleNamespace
 from uuid import uuid4
@@ -11,6 +12,7 @@ from rclpy.qos import QoSProfile, DurabilityPolicy
 from std_msgs.msg import String
 
 from core import SEPARATION, must_yield, separation_mask
+from retry_selection import ApproachHistory, open_area_goal
 
 
 class Cooperation:
@@ -25,6 +27,9 @@ class Cooperation:
         self.kind = None
         self.token = None
         self.pending = None
+        self.approaches = ApproachHistory()
+        self.reposition_start = None
+        self.reposition_visited = deque(maxlen=8)
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.publisher = node.create_publisher(String, '/swarm/reservation', 10)
         self.subscription = node.create_subscription(String, '/swarm/peer', self.on_peer, qos)
@@ -98,6 +103,7 @@ class Cooperation:
             inner.add_done_callback(relay)
 
     def release(self):
+        self.reposition_start = None
         self.pending = None
         self.goal = self.kind = self.token = None
         self.publish()
@@ -112,6 +118,37 @@ class Cooperation:
         if peer.get('pose') is not None:
             result = separation_mask(result, geometry, peer['pose'], 1.0)
         return result, bool(mask.any() and not result.any())
+
+    def choose_open_area(self, explorer, robot, radius, reachable, connected_candidates):
+        def allowed(mask, geometry):
+            connected = connected_candidates(mask, geometry, reachable, explorer.cost_geometry)
+            return self.filter(connected, geometry)[0]
+
+        goal = open_area_goal(explorer.grid, explorer.geometry, robot, radius, explorer.goal,
+                              tuple(self.reposition_visited), allowed)
+        if goal is not None:
+            self.reposition_start = robot
+        return goal
+
+    def observe_result(self, explorer, reached: bool, code: int, pose) -> None:
+        if self.kind != 'explore':
+            return
+        if self.reposition_start is not None:
+            if self.goal is not None and (reached or code in (105, 106, 208)):
+                self.reposition_visited.extend((self.reposition_start, tuple(self.goal[:2])))
+            if reached:
+                self.approaches.reset()
+            return
+        if reached:
+            self.approaches.reset()
+            self.reposition_visited.clear()
+            return
+        if code not in (105, 106, 208) or self.goal is None or pose is None:
+            return
+        p = pose.transform.translation
+        self.approaches.failed((p.x, p.y), tuple(self.goal[:2]), explorer.cost_revision)
+        self.node.get_logger().info(
+            'Navigation rejected this approach; prefer another path on the next selection')
 
     def before_step(self, explorer):
         peer = self.active_peer()

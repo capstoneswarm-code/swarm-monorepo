@@ -15,6 +15,7 @@ class ExplorerPatch(ast.NodeTransformer):
     def __init__(self):
         self.counts = dict(init=0, map=0, step=0, finish=0, choose=0, send=0)
         self.in_explorer = False
+        self.use_retry_sites = False
 
     def visit_ClassDef(self, node):
         if node.name != 'Explorer':
@@ -51,6 +52,25 @@ if self.future is None and not self.cooperation.dispatch_allowed():
     return
 ''')
             self.counts['step'] += 1
+        elif node.name == 'advance':
+            for block in ast.walk(node):
+                if not isinstance(block, ast.If):
+                    continue
+                for body in (block.body, block.orelse):
+                    for i, stmt in enumerate(body):
+                        if (isinstance(stmt, ast.Assign) and any(
+                            isinstance(t, ast.Name) and t.id == 'code' for t in stmt.targets)):
+                            body[i+1:i+1] = statements(
+                                'self.cooperation.observe_result(self, reached, code, self.live_pose())')
+                            break
+            for condition in ast.walk(node):
+                if not isinstance(condition, ast.If):
+                    continue
+                for stmt in condition.body:
+                    if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant) and stmt.value.value == 'Reached frontier approach':
+                        stmt.value = ast.parse(
+                            "'Repositioned; checking frontiers again' if self.cooperation.reposition_start "
+                            "is not None else 'Reached frontier approach'", mode='eval').body
         elif node.name == 'publish_frontiers':
             for call in ast.walk(node):
                 if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
@@ -79,13 +99,26 @@ if self.cooperation.peer_exploring():
                 raise ValueError('Expected a named candidate mask in choose_goal')
             name = first.id
             self.counts['choose'] += 1
+            if len(node.value.args) >= 4 and self.use_retry_sites:
+                x, y = (ast.unparse(x) for x in node.value.args[2:4])
+                arg = ast.parse(f'self.cooperation.approaches.at({x}, {y})', mode='eval').body
+                node.value.keywords.append(ast.keyword(arg='retry_sites', value=arg))
+            defer = statements('''
+if self.cooperation.approaches.repeats_failed_approach(self.goal, self.cost_revision):
+    self.goal = self.cooperation.choose_open_area(
+        self, (pos.x, pos.y), args.radius, reachable, connected_candidates)
+    if self.goal is None:
+        self.note("No safe nearby reposition target on this costmap")
+        return
+    self.get_logger().info(f"Repositioning in open space at ({self.goal[0]:.2f}, {self.goal[1]:.2f}) m")
+''') if self.use_retry_sites else []
             return statements(f'''
 {name}, peer_reserved_all = self.cooperation.filter({name}, self.geometry)
 if peer_reserved_all:
     self.no_frontier_since = None
     self.note("Waiting: peer reserved the remaining frontiers")
     return
-''') + [self.generic_visit(node)]
+''') + [self.generic_visit(node)] + defer
         return self.generic_visit(node)
 
     def visit_Call(self, node):
@@ -105,6 +138,20 @@ def patch_explorer(source):
     if any(isinstance(n, ast.Attribute) and n.attr == 'cooperation' for n in ast.walk(tree)):
         raise ValueError('Source explorer is already patched; use the unmodified single-robot source')
     patch = ExplorerPatch()
+    for function in tree.body:
+        if not isinstance(function, ast.FunctionDef) or function.name != 'choose_goal':
+            continue
+        # Keep the normal ordering until an actual navigation result fails.
+        original = ast.unparse(function)
+        if 'if longer.any():' not in original or 'best = int(np.argmin' not in original:
+            raise ValueError('Unexpected frontier scoring layout')
+        body = original.replace('robot_yaw=0.0):', 'robot_yaw=0.0, *, retry_sites=()):', 1)
+        if body == original:
+            raise ValueError('Unexpected frontier scoring signature')
+        body = body.replace('if longer.any():', 'if longer.any() and not retry_sites:', 1)
+        body = body.replace('    best = int(np.argmin', '    if retry_sites:\n        score += retry_penalty(xs, ys, retry_sites) + np.where(distance < 1.5, 1.5, 0.0)\n    best = int(np.argmin', 1)
+        tree.body[tree.body.index(function)] = ast.parse(body).body[0]
+        patch.use_retry_sites = True
     tree = patch.visit(tree)
     for name in ('init', 'map', 'step', 'finish', 'choose'):
         if patch.counts[name] != 1:
@@ -117,7 +164,7 @@ def patch_explorer(source):
             and isinstance(tree.body[i].value, ast.Constant) and isinstance(tree.body[i].value.value, str)
             or isinstance(tree.body[i], ast.ImportFrom) and tree.body[i].module == '__future__'):
         i += 1
-    tree.body[i:i] = statements('from cooperative_hooks import Cooperation')
+    tree.body[i:i] = statements('from cooperative_hooks import Cooperation\nfrom retry_selection import retry_penalty')
     ast.fix_missing_locations(tree)
     result = ast.unparse(tree)+'\n'
     compile(result, '<cooperative explorer>', 'exec')
@@ -141,6 +188,25 @@ def guard_backup(tree_path: Path) -> None:
             parent.remove(child)
             gate.append(child)
             parent.insert(i, gate)
+    # A Wait recovery remains available once per action. A failure after that
+    # returns to frontier selection instead of repeating the same wait cycle.
+    bt = tree.getroot().find('BehaviorTree')
+    if bt is not None and len(bt) == 1 and bt[0].tag == 'RecoveryNode':
+        original = bt[0]
+        bt.remove(original)
+        sequence = ET.SubElement(bt, 'Sequence', name='CooperativeRecovery')
+        ET.SubElement(sequence, 'Script', code='cooperative_wait_used := 0')
+        sequence.append(original)
+        for parent in list(original.iter()):
+            for index, child in enumerate(list(parent)):
+                if child.tag != 'Wait':
+                    continue
+                gate = ET.Element('Sequence', name='OneWaitPerGoal')
+                ET.SubElement(gate, 'ScriptCondition', code='cooperative_wait_used == 0')
+                ET.SubElement(gate, 'Script', code='cooperative_wait_used = 1')
+                parent.remove(child)
+                gate.append(child)
+                parent.insert(index, gate)
     ET.indent(tree, space='  ')
     tree.write(tree_path, encoding='unicode')
 
@@ -176,6 +242,10 @@ def patch_bridge(source: str, robot: str) -> str:
         if source.count(old) != 1:
             raise ValueError('Unexpected hardware bridge layout; cannot add wheel-target diagnostics')
         source = source.replace(old, new, 1)
+    startup = '            imu = stack.enter_context(MPU6050(config))'
+    if source.count(startup) == 1:
+        source = source.replace(startup, '            from hardware_startup import open_imu\n'
+                                '            imu = stack.enter_context(open_imu(MPU6050, config))', 1)
     compile(source, '<cooperative robot_demo>', 'exec')
     return source
 
