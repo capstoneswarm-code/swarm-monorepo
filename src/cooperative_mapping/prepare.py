@@ -73,6 +73,57 @@ def try_local_reposition(self, now, pose, reachable, start_cost):
         return self.try_nearby_escape(now, pose, reachable, start_cost)
     return self.begin_cooperative_reposition(now, goal, "Repositioning after repeated navigation failures")
 
+def try_scan_viewpoint(self, now, pose, reachable, start_cost):
+    if (reachable is None or start_cost is None or start_cost >= 253
+            or self.rescan_attempts >= 3):
+        return False
+    goal = self.cooperation.choose_scan_viewpoint(
+        self, pose, args.radius + NAVIGATION_MARGIN_M, reachable, connected_candidates)
+    if goal is None:
+        return False
+    if not self.rescan_sites:
+        self.rescan_sites.append(pose[:2])
+    self.rescan_sites.append(goal[:2])
+    self.rescan_attempts += 1
+    self.rescan_active = True
+    self.cooperation.reposition_start = pose[:2]
+    return self.begin_cooperative_reposition(now, goal, "Moving to open space for a different scan angle")
+
+def wait_for_viewpoint_scan(self):
+    if self.rescan_after is None:
+        return False
+    if self.rescan_scan_at is None or self.cost_received < self.rescan_scan_at:
+        self.note("Waiting for a fresh scan and costmap from the new viewpoint")
+        return True
+    self.rescan_after = self.rescan_scan_at = None
+    self.home_needs_rescan = False
+    if self.home_requested:
+        # A changed viewpoint earns another home attempt even at the normal limit.
+        self.home_attempts = min(self.home_attempts, 2)
+    return False
+
+def reset_scan_viewpoints(self):
+    self.rescan_attempts = 0
+    self.rescan_sites.clear()
+    self.home_needs_rescan = False
+
+def return_home_or_rescan(self, now, pose, reachable, start_cost):
+    connected = self.home_route_available(reachable, start_cost)
+    if connected and not self.home_needs_rescan and self.home_attempts < 3:
+        self.start_home(now, *pose[:2])
+        return
+    if self.try_scan_viewpoint(now, pose, reachable, start_cost):
+        return
+    if connected and self.home_attempts < 3:
+        self.home_needs_rescan = False
+        self.start_home(now, *pose[:2])
+    elif not connected and self.try_home_staging(now, pose, reachable, start_cost):
+        return
+    elif start_cost == 253:
+        self.try_nearby_escape(now, pose, reachable, start_cost)
+    else:
+        self.note("No return-home route or untried open viewpoint; holding")
+
 def try_wall_escape(self, now, pose, start_cost):
     move = self.cooperation.choose_wall_escape(self, pose, args.radius, start_cost)
     if move is None:
@@ -127,9 +178,11 @@ def try_home_staging(self, now, pose, reachable, start_cost):
 def handle_no_reachable_frontier(self, now, pose, reachable, start_cost, approach_count):
     if self.home_route_available(reachable, start_cost):
         if self.home_requested:
-            self.start_home(now, *pose[:2])
+            self.return_home_or_rescan(now, pose, reachable, start_cost)
         else:
             self.no_frontier(now, *pose[:2], disconnected=bool(approach_count))
+        return
+    if self.try_scan_viewpoint(now, pose, reachable, start_cost):
         return
     if start_cost is not None and start_cost < 253 and (
             self.home_requested or approach_count or not self.cooperation.peer_exploring()):
@@ -140,7 +193,7 @@ def handle_no_reachable_frontier(self, now, pose, reachable, start_cost, approac
                 return
     else:
         self.no_frontier_since = None
-    if self.try_local_reposition(now, pose, reachable, start_cost):
+    if self.rescan_attempts < 3 and self.try_local_reposition(now, pose, reachable, start_cost):
         return
     if start_cost == 253:
         self.try_nearby_escape(now, pose, reachable, start_cost)
@@ -156,7 +209,9 @@ def begin_wall_escape(self, now, move):
         now, goal, f"Moving {name} {distance:.2f} m to clear a nearby obstacle", tree)
 
 def on_recovery_scan(self, msg):
-    if self.cooperation.wall_stop_at is None and not self.cooperation.nearby_escape_requested:
+    waiting = self.rescan_after is not None and self.rescan_scan_at is None
+    wall_scan = self.cooperation.wall_stop_at is not None or self.cooperation.nearby_escape_requested
+    if not waiting and not wall_scan:
         return
     from map_analysis import scan_points
     stamp = Time.from_msg(msg.header.stamp)
@@ -172,7 +227,11 @@ def on_recovery_scan(self, msg):
     except (TransformException, ValueError):
         return
     if len(points) >= 12:
-        self.cooperation.observe_wall_scan(np.asarray(points), time.monotonic()-max(age, 0.0), args.radius)
+        received = time.monotonic()-max(age, 0.0)
+        if waiting and received >= self.rescan_after:
+            self.rescan_scan_at = received
+        if wall_scan:
+            self.cooperation.observe_wall_scan(np.asarray(points), received, args.radius)
 
 def on_retry_plan(self, msg):
     if msg.header.frame_id != "map" or self.future is None or len(msg.poses) < 2:
@@ -250,6 +309,11 @@ from nav2_msgs.action import NavigateThroughPoses
 from nav_msgs.msg import Path as NavPath
 self.navigate_detour = ActionClient(self, NavigateThroughPoses, "/navigate_through_poses")
 self.home_staging_tried = []
+self.peer_home = self.peer_home_parked = False
+self.home_needs_rescan = self.rescan_active = False
+self.rescan_sites = []
+self.rescan_attempts = 0
+self.rescan_after = self.rescan_scan_at = None
 self.home_pub = self.create_publisher(PoseStamped, "/swarm/home_pose", display_qos)
 self.retry_plan_sub = self.create_subscription(
     NavPath, "/plan", self.on_retry_plan,
@@ -301,11 +365,13 @@ self.home_pub.publish(saved)
                     home = statement
                 if isinstance(statement, ast.If) and ast.unparse(statement.test) == 'reachable is None':
                     recovery = statements('''
+if self.wait_for_viewpoint_scan():
+    return
 peer_blocked = self.cooperation.needs_peer_yield((pos.x, pos.y, yaw), args.radius)
 if peer_blocked:
     if self.try_peer_pull_aside(now, (pos.x, pos.y, yaw), reachable):
         return
-if not peer_blocked:
+if not peer_blocked and not self.peer_home_parked:
     escape_first = self.cooperation.wall_stop_at is not None or start_cost == 253
     if escape_first:
         if self.try_wall_escape(now, (pos.x, pos.y, yaw), start_cost):
@@ -337,23 +403,34 @@ if not peer_blocked:
                         and isinstance(statement.value.func, ast.Name)
                         and statement.value.func.id == 'connected_candidates'):
                     node.body[i+1:i+1] = statements('''
+mask, peer_reserved_all = self.cooperation.filter(mask, self.geometry)
+if mask.any() and self.peer_home:
+    self.peer_home = self.peer_home_parked = self.home_requested = False
+    self.home_attempts = 0
+    self.home_needs_rescan = False
+elif self.peer_home_parked:
+    self.note("At home; waiting for an available frontier")
+    return
+elif peer_reserved_all and self.cooperation.peer_reserving() and not self.home_requested:
+    self.peer_home = self.home_requested = True
+    self.no_frontier_since = None
+    self.note("Peer reserved the remaining frontiers; returning home")
 if peer_blocked:
     if self.cooperation.peer_is_close((pos.x, pos.y, yaw), args.radius):
         self.note("Peer is close; no verified pull-aside yet")
         return
     mask = self.cooperation.outward_frontiers(mask, self.geometry, (pos.x, pos.y))
     if not mask.any():
+        if self.try_scan_viewpoint(now, (pos.x, pos.y, yaw), reachable, start_cost):
+            return
         self.note("Peer blocks the route; no alternate outward approach is reachable")
         return
+elif self.home_requested:
+    self.return_home_or_rescan(now, (pos.x, pos.y, yaw), reachable, start_cost)
+    return
 if not mask.any():
     self.handle_no_reachable_frontier(now, (pos.x, pos.y, yaw), reachable, start_cost,
                                      int(self.candidates().sum()))
-    return
-if self.home_requested and not peer_blocked:
-    if self.home_route_available(reachable, start_cost):
-        self.start_home(now, pos.x, pos.y)
-    else:
-        self.handle_no_reachable_frontier(now, (pos.x, pos.y, yaw), reachable, start_cost, 0)
     return
 ''')
                     break
@@ -401,12 +478,38 @@ if self.home_requested and not peer_blocked:
                     call.keywords.append(ast.keyword(arg='allowed_connected', value=expr))
         elif node.name == 'finish':
             node.body[0:0] = statements('self.cooperation.release()')
+            if self.use_retry_sites:
+                node.body[0:0] = statements('''
+if self.rescan_active:
+    self.rescan_active = False
+    position = self.cooperation.position(self.live_pose())
+    origin = self.cooperation.reposition_start
+    if origin is not None and position is not None and math.dist(origin, position) >= 0.18:
+        self.rescan_after, self.rescan_scan_at = now, None
+elif reached and (self.returning_home or (
+        self.cooperation.kind == "explore" and self.cooperation.reposition_start is None
+        and not self.cooperation.no_motion_success)):
+    self.reset_scan_viewpoints()
+''')
             for item in ast.walk(node):
                 if (isinstance(item, ast.Assign)
                         and any(ast.unparse(t) == 'self.next_goal' for t in item.targets)
                         and ast.unparse(item.value) == 'now + 10.0'):
                     item.value = ast.parse(
-                        'now + (0.1 if self.cooperation.route_retry else 10.0)', mode='eval').body
+                        ('now + (0.25 if reached and self.peer_home else '
+                         '0.1 if self.cooperation.route_retry or self.home_needs_rescan else 10.0)'
+                         if self.use_retry_sites else 'now + (0.1 if self.cooperation.route_retry else 10.0)'),
+                        mode='eval').body
+                if self.use_retry_sites and isinstance(item, ast.If) and ast.unparse(item.test) == 'reached':
+                    for index, stmt in enumerate(item.body):
+                        if isinstance(stmt, ast.Assign) and ast.unparse(stmt.targets[0]) == 'self.mission_done':
+                            item.body[index:index+2] = statements('''
+self.mission_done = not self.peer_home
+self.peer_home_parked = self.peer_home
+message = ("At home; waiting for an available frontier" if self.peer_home
+           else "Returned to starting position and orientation; parked")
+''')
+                            break
             self.counts['finish'] += 1
         elif node.name == 'no_frontier':
             node.args.kwonlyargs.append(ast.arg(arg='disconnected'))
@@ -449,12 +552,12 @@ if self.reach_cache is None or not self.home_route_available(*self.reach_cache[1
                 node.value.keywords.append(ast.keyword(arg='peer_route', value=peer_route))
             defer = statements('''
 if not peer_blocked and self.cooperation.approaches.needs_reposition(self.goal, self.cost_revision):
-    self.goal = self.cooperation.choose_open_area(
-        self, (pos.x, pos.y), args.radius, reachable, connected_candidates)
-    if self.goal is None:
-        return self.try_nearby_escape(now, (pos.x, pos.y, yaw), reachable, start_cost)
-    self.get_logger().info(f"Repositioning in open space at ({self.goal[0]:.2f}, {self.goal[1]:.2f}) m")
+    if self.try_scan_viewpoint(now, (pos.x, pos.y, yaw), reachable, start_cost):
+        return
+    return self.try_nearby_escape(now, (pos.x, pos.y, yaw), reachable, start_cost)
 ''') if self.use_retry_sites else []
+            if self.use_retry_sites:
+                return [self.generic_visit(node)] + defer
             return statements(f'''
 {name}, peer_reserved_all = self.cooperation.filter({name}, self.geometry)
 if peer_reserved_all:

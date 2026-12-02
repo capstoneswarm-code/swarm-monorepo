@@ -350,7 +350,9 @@ def main():
         shared = Path(__file__).resolve().parent.parent/'wheel_ekf_demo/frontier_explorer.py'
         tree = ast.parse(patch_explorer(shared.read_text(encoding='utf-8')))
         explorer = next(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == 'Explorer')
-        names = {'step', 'home_route_available', 'handle_no_reachable_frontier', 'no_frontier'}
+        names = {'step', 'home_route_available', 'handle_no_reachable_frontier', 'no_frontier',
+                 'return_home_or_rescan', 'try_scan_viewpoint', 'wait_for_viewpoint_scan',
+                 'reset_scan_viewpoints', 'finish'}
         explorer.body = [n for n in explorer.body if isinstance(n, ast.FunctionDef) and n.name in names]
         explorer.bases = []
         grid_cell = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'grid_cell')
@@ -363,6 +365,7 @@ def main():
             return labels == labels[1, 0], int(grid[1, 0])
 
         env = dict(math=math, args=types.SimpleNamespace(radius=0.14), MAP_STALE_S=5.0,
+                   NAVIGATION_MARGIN_M=0.10,
                    time=types.SimpleNamespace(monotonic=lambda: 0.0),
                    costmap_reachability=connectivity,
                    connected_candidates=lambda mask, geom, reachable, cgeom: mask & reachable)
@@ -374,6 +377,10 @@ def main():
         node.home = (1.5, 1.5, 0.0)
         node.future, node.no_frontier_since, node.next_goal = None, None, 0.0
         node.mission_done = node.home_requested = False
+        node.peer_home = node.peer_home_parked = node.home_needs_rescan = node.rescan_active = False
+        node.home_attempts = node.rescan_attempts = 0
+        node.rescan_sites = []
+        node.rescan_after = node.rescan_scan_at = None
         node.excluded, node.rejected = [], []
         node.nav_ready = lambda: True
         node.live_pose = lambda: types.SimpleNamespace(transform=types.SimpleNamespace(
@@ -382,7 +389,10 @@ def main():
         node.cooperation = types.SimpleNamespace(
             before_step=lambda _: None, dispatch_allowed=lambda: True,
             peer_pulling_aside=lambda: False, needs_peer_yield=lambda *_: False,
-            wall_stop_at=None, wall_recovery_status='', peer_exploring=lambda: True)
+            wall_stop_at=None, wall_recovery_status='', peer_exploring=lambda: True,
+            peer_reserving=lambda: False, filter=lambda mask, _: (mask, False),
+            release=lambda: None, route_retry=None, kind='home',
+            choose_scan_viewpoint=lambda *_: None)
         node.try_alternate_route = node.try_wall_escape = node.try_local_reposition = lambda *_: False
         node.try_home_staging = lambda *_: False
         node.try_nearby_escape = lambda *_: None
@@ -411,17 +421,69 @@ def main():
         node.cost_revision += 1
         step(11.0)
         self.assertEqual(len(requests), 1)
-        self.assertIn('No reachable frontier or return-home route', status[-1])
+        self.assertIn('No return-home route or untried open viewpoint', status[-1])
 
-        # Merely reserving all connected frontiers still does not end exploration.
+        # A blocked home route sends the robot to a verified viewpoint instead.
+        node.cooperation.choose_scan_viewpoint = lambda *_: (0.5, 2.5, 1.57)
+        viewpoints = []
+        node.begin_cooperative_reposition = lambda _, goal, __: viewpoints.append(goal) or True
+        step(11.5)
+        self.assertEqual(viewpoints, [(0.5, 2.5, 1.57)])
+        self.assertTrue(node.rescan_active)
+        node.rescan_active = False
+        node.rescan_after, node.rescan_scan_at = 11.5, None
+        step(11.75)
+        self.assertIn('Waiting for a fresh scan', status[-1])
+        node.rescan_scan_at = 11.9
+
+        # The active peer takes the remaining frontier. A return home
+        # should park only while the frontier is unavailable.
         costs[:] = 0
         node.cost_revision += 1
         node.home_requested = False
-        node.cooperation.filter = lambda mask, _: (np.zeros_like(mask), True)
+        node.cooperation.peer_reserving = lambda: True
+        node.cooperation.filter = lambda mask, _: (np.zeros_like(mask), bool(mask.any()))
         step(12.0)
-        self.assertEqual(status[-1], 'Waiting: peer reserved or still occupies the remaining frontiers')
+        self.assertIn('Peer reserved the remaining frontiers', status[-1])
         self.assertIsNone(node.no_frontier_since)
-        self.assertEqual(len(requests), 1)
+        self.assertEqual(len(requests), 2)
+        self.assertTrue(node.peer_home)
+        node.returning_home = True
+        node.finish(12.1, 'Reached home', reached=True)
+        self.assertFalse(node.mission_done)
+        self.assertTrue(node.peer_home_parked)
+        step(13.0)
+        self.assertEqual(len(requests), 2)
+        self.assertIn('At home', status[-1])
+        node.cooperation.filter = lambda mask, _: (mask, False)
+        node.cooperation.retry_sites = lambda *_: ()
+        node.cooperation.peer_route = lambda: None
+        node.cooperation.approaches = types.SimpleNamespace(needs_reposition=lambda *_: False)
+        env['choose_goal'] = lambda *_a, **_kw: None
+        step(14.0)
+        self.assertFalse(node.peer_home)
+        self.assertFalse(node.home_requested)
+
+        # A controller failure can make a seemingly connected home route
+        # unusable. Give the viewpoint priority over repeating that goal.
+        node.home_requested = node.home_needs_rescan = True
+        node.home_attempts = 3
+        node.cooperation.choose_scan_viewpoint = lambda *_: (1.5, 2.5, 1.57)
+        step(14.5)
+        self.assertEqual(viewpoints[-1], (1.5, 2.5, 1.57))
+        self.assertEqual(len(requests), 2)
+        node.rescan_active = False
+        node.rescan_after, node.rescan_scan_at = 14.6, 14.7
+        node.cost_received = 14.65
+        self.assertTrue(node.wait_for_viewpoint_scan())
+        step(15.0)
+        self.assertEqual(node.home_attempts, 2)
+        self.assertEqual(len(requests), 3)
+        node.home_needs_rescan = True
+        node.home_attempts = node.rescan_attempts = 3
+        step(16.0)
+        self.assertEqual(len(viewpoints), 2)
+        self.assertEqual(len(requests), 3)
 
     def test_runtime_copy_does_not_change_source(self):
         with tempfile.TemporaryDirectory() as tmp:

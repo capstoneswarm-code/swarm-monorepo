@@ -27,6 +27,7 @@ MONITOR_STOP = 'Collision Monitor stopped motion'
 CONTROLLER_STOP = 'Nav2 rejected motion before progress (106)'
 REPOSITION_STOP = 'Nav2 rejected repositioning before progress (106)'
 FRONTIER_STALLED = 'Frontier approach made no net progress; trying another route'
+HOME_STALLED = 'Return home made no net progress; checking for another viewpoint'
 HANDOFF_RADIUS = 0.85
 
 
@@ -113,6 +114,10 @@ class Cooperation:
         peer = self.active_peer()
         return bool(peer and peer.get('kind') == 'yield')
 
+    def peer_reserving(self) -> bool:
+        peer = self.active_peer()
+        return bool(peer and peer.get('kind') == 'explore' and peer.get('goal') is not None)
+
     def publish(self):
         data = dict(robot=self.robot, run_id=self.run_id, goal=self.goal, kind=self.kind,
                     token=self.token, blocked_approach=self.blocked_approach)
@@ -125,6 +130,8 @@ class Cooperation:
         self.kind = ('escape' if self.wall_move is not None
                      else 'home' if getattr(explorer, 'returning_home', False)
                      else 'yield' if self.yielding else 'explore')
+        if self.kind == 'explore' and getattr(explorer, 'rescan_active', False):
+            self.kind = 'rescan'
         self.navigation_start = self.position(getattr(explorer, 'live_pose', lambda: None)())
         self.active_path = []
         self.frontier_progress = FrontierProgress()
@@ -136,7 +143,7 @@ class Cooperation:
         self.local_pose_missing_since = None
         self.token = uuid4().hex
         self.publish()
-        if self.kind == 'yield' or (self.kind == 'explore' and self.active_peer()):
+        if self.kind == 'yield' or (self.kind in ('explore', 'rescan') and self.active_peer()):
             future = Future()
             self.pending = (client, request, kwargs, future, time.monotonic())
             return future
@@ -176,7 +183,7 @@ class Cooperation:
         client, request, kwargs, future, started = self.pending
         peer = self.active_peer()
         acknowledged = peer and peer.get('seen_intent') == self.token
-        conflict = peer and peer.get('kind') == 'explore' and must_yield(
+        conflict = peer and peer.get('kind') in ('explore', 'rescan') and must_yield(
             self.robot, peer['robot'], self.goal, peer.get('goal'), SEPARATION)
         if peer and self.kind == 'explore' and self.peer_occupies_approach(peer, self.goal):
             conflict = True
@@ -218,7 +225,7 @@ class Cooperation:
         if not peer:
             return mask, False
         result = mask
-        if peer.get('kind') in ('explore', 'yield') and peer.get('goal') is not None:
+        if peer.get('kind') in ('explore', 'yield', 'rescan') and peer.get('goal') is not None:
             result = separation_mask(result, geometry, peer['goal'], SEPARATION)
         if peer.get('pose') is not None:
             result = separation_mask(result, geometry, peer['pose'], 1.0)
@@ -344,6 +351,26 @@ class Cooperation:
         if goal is not None:
             self.reposition_start = robot
         return goal
+
+    def choose_scan_viewpoint(self, explorer, pose, radius, reachable, connected_candidates):
+        peer = self.active_peer()
+
+        def allowed(mask, geometry):
+            connected = connected_candidates(mask, geometry, reachable, explorer.cost_geometry)
+            if peer and peer.get('pose'):
+                connected = self.route_block.alternatives(connected, geometry, pose, peer['pose'])
+            return self.filter(connected, geometry)[0]
+
+        blocked = self.approaches.last_blocked_goal
+        if blocked is None and explorer.home_requested:
+            blocked = explorer.home
+        visited = tuple(explorer.rescan_sites)
+        target = open_area_goal(explorer.grid, explorer.geometry, pose[:2], radius, blocked,
+                                visited, allowed, change_view=True)
+        if target is None:
+            target = open_area_goal(explorer.grid, explorer.geometry, pose[:2], radius, blocked,
+                                    visited, allowed, min_distance=0.40, change_view=True)
+        return target
 
     def choose_nearby_escape(self, explorer, pose, radius, reachable, start_cost):
         """Check the physical footprint when normal planning finds no destination."""
@@ -482,9 +509,15 @@ class Cooperation:
                 self.wall.record(origin, direction, distance)
                 self.no_motion_success = True
             return
-        if self.kind not in ('explore', 'yield', 'home'):
+        if self.kind not in ('explore', 'yield', 'home', 'rescan'):
             return
         stalled = cancel_reason == FRONTIER_STALLED
+        if (self.kind == 'home' and not reached
+                and (code in (105, 106, 208)
+                     or cancel_reason in ('repeated Collision Monitor stops', 'goal timeout',
+                                          HOME_STALLED, PEER_ROUTE_CANCELED))
+                and hasattr(explorer, 'home_needs_rescan')):
+            explorer.home_needs_rescan = True
         if (not reached and self.kind == 'explore' and self.reposition_start is None
                 and robot is not None and self.goal is not None):
             self.keep_approach_until_clear(robot, code, stalled)
@@ -493,7 +526,7 @@ class Cooperation:
                 and not self.is_detour and self.active_path
                 and (code in (105, 106)
                      or cancel_reason in ('repeated Collision Monitor stops', 'goal timeout',
-                                          FRONTIER_STALLED))):
+                                          FRONTIER_STALLED, HOME_STALLED))):
             if self.detour_anchor is None or math.dist(self.detour_anchor, robot) >= 0.40:
                 self.detour_anchor = robot
                 self.detours_tried.clear()
@@ -559,7 +592,7 @@ class Cooperation:
             current = self.position(live_pose()) if live_pose else None
             if current is not None and not approach_still_occupied(self.blocked_approach, current):
                 self.blocked_approach = None
-        if (self.kind not in ('explore', 'home', 'escape') or explorer.phase != 'nav_result'
+        if (self.kind not in ('explore', 'home', 'escape', 'rescan') or explorer.phase != 'nav_result'
                 or explorer._goal_handle is None or explorer.cancel_since is not None):
             return
         now = time.monotonic()
@@ -572,17 +605,17 @@ class Cooperation:
             local = peer.get('local_pose') or self.navigation_start
             if local is not None and self.goal is not None:
                 self.route_block.remember(local, peer['pose'], self.goal)
-        elif (peer and self.kind == 'explore' and peer.get('kind') == 'explore'
+        elif (peer and self.kind in ('explore', 'rescan') and peer.get('kind') in ('explore', 'rescan')
               and must_yield(self.robot, peer['robot'], self.goal, peer.get('goal'), SEPARATION)):
             reason = 'Goal conflict within 2.05 m: yielding to swarm1 and choosing again'
         elif peer and self.kind == 'explore' and self.peer_occupies_approach(peer, self.goal):
             reason = 'Waiting for the previous robot to clear the frontier approach'
-        elif self.kind == 'explore' and self.reposition_start is None and self.goal is not None:
+        elif self.kind in ('explore', 'home') and self.reposition_start is None and self.goal is not None:
             live_pose = getattr(explorer, 'live_pose', None)
             position = self.position(live_pose()) if live_pose is not None else None
             if position is not None and self.frontier_progress.stalled(
                     position, self.goal, self.active_path, now):
-                reason = FRONTIER_STALLED
+                reason = HOME_STALLED if self.kind == 'home' else FRONTIER_STALLED
         if reason:
             self.node.get_logger().info(reason)
             explorer._cancel_reason = reason

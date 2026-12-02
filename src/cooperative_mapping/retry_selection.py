@@ -123,11 +123,12 @@ def open_area_goal(
     geometry: tuple,
     robot: tuple,
     radius: float,
-    failed_goal: tuple,
+    failed_goal: tuple | None,
     visited: tuple,
     allow_candidates,
     *,
     min_distance: float = 0.70,
+    change_view: bool = False,
 ) -> tuple | None:
     """Choose a nearby known-free, footprint-clear target accepted by the costmap."""
     from scipy import ndimage
@@ -156,17 +157,24 @@ def open_area_goal(
     xs, ys = crop_x+c*u-s*v, crop_y+s*u+c*v
     d = np.hypot(xs-x, ys-y)
     mask = free & (clearance >= radius+0.07) & (d >= min_distance) & (d <= 1.40)
-    mask &= (xs-failed_goal[0])**2 + (ys-failed_goal[1])**2 >= 0.25**2
+    if failed_goal is not None:
+        mask &= (xs-failed_goal[0])**2 + (ys-failed_goal[1])**2 >= 0.25**2
     for rx, ry in visited:
         mask &= (xs-rx)**2 + (ys-ry)**2 >= 0.50**2
     mask = allow_candidates(mask, crop_geometry)
     if not mask.any():
         return None
-    avoid_heading = math.atan2(failed_goal[1]-y, failed_goal[0]-x)
     bearings = np.arctan2(ys-y, xs-x)
     # Prefer moving to the middle of known free space and changing the
     # approach angle, while still allowing a short move along the same route.
-    score = (1.8*np.minimum(clearance, 0.65) - 0.5*np.abs(d-0.95)
-             - 0.35*np.cos(bearings-avoid_heading))
+    score = 1.8*np.minimum(clearance, 0.65) - 0.5*np.abs(d-0.95)
+    if failed_goal is not None:
+        avoid_heading = math.atan2(failed_goal[1]-y, failed_goal[0]-x)
+        score -= 0.35*np.cos(bearings-avoid_heading)
+        if change_view:
+            # A sideways view of the blocked area is more useful than simply
+            # moving farther away along the same sightline.
+            view_heading = np.arctan2(ys-failed_goal[1], xs-failed_goal[0])
+            score -= 0.65*np.cos(view_heading-avoid_heading-math.pi)
     i, j = np.unravel_index(np.argmax(np.where(mask, score, -np.inf)), mask.shape)
     return float(xs[i, j]), float(ys[i, j]), float(bearings[i, j])
