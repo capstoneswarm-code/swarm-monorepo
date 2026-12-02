@@ -29,6 +29,8 @@ class Cooperation:
         self.pending = None
         self.approaches = ApproachHistory()
         self.reposition_start = None
+        self.navigation_start = None
+        self.no_motion_success = False
         self.reposition_visited = deque(maxlen=8)
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.publisher = node.create_publisher(String, '/swarm/reservation', 10)
@@ -70,6 +72,8 @@ class Cooperation:
         p, q = request.pose.pose.position, request.pose.pose.orientation
         self.goal = [p.x, p.y, math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))]
         self.kind = 'home' if getattr(explorer, 'returning_home', False) else 'explore'
+        self.navigation_start = self.position(getattr(explorer, 'live_pose', lambda: None)())
+        self.no_motion_success = False
         self.token = uuid4().hex
         self.publish()
         if self.kind == 'explore' and self.active_peer():
@@ -124,31 +128,55 @@ class Cooperation:
             connected = connected_candidates(mask, geometry, reachable, explorer.cost_geometry)
             return self.filter(connected, geometry)[0]
 
-        goal = open_area_goal(explorer.grid, explorer.geometry, robot, radius, explorer.goal,
+        blocked_direction = self.approaches.last_collision_goal or explorer.goal
+        goal = open_area_goal(explorer.grid, explorer.geometry, robot, radius, blocked_direction,
                               tuple(self.reposition_visited), allowed)
         if goal is not None:
             self.reposition_start = robot
         return goal
 
+    @staticmethod
+    def position(pose) -> tuple | None:
+        if pose is None:
+            return None
+        p = pose.transform.translation
+        return p.x, p.y
+
     def observe_result(self, explorer, reached: bool, code: int, pose) -> None:
         if self.kind != 'explore':
             return
+        robot = self.position(pose)
+        start = self.reposition_start or self.navigation_start
+        progress = start is not None and robot is not None and math.dist(start, robot) >= 0.12
+        self.no_motion_success = reached and start is not None and robot is not None and not progress
         if self.reposition_start is not None:
             if self.goal is not None and (reached or code in (105, 106, 208)):
                 self.reposition_visited.extend((self.reposition_start, tuple(self.goal[:2])))
-            if reached:
+            if reached and progress:
                 self.approaches.reset()
             return
-        if reached:
+        if reached and progress:
             self.approaches.reset()
             self.reposition_visited.clear()
             return
-        if code not in (105, 106, 208) or self.goal is None or pose is None:
+        if self.goal is None or robot is None:
             return
-        p = pose.transform.translation
-        self.approaches.failed((p.x, p.y), tuple(self.goal[:2]), explorer.cost_revision)
-        self.node.get_logger().info(
-            'Navigation rejected this approach; prefer another path on the next selection')
+        if self.no_motion_success:
+            # A goal accepted inside tolerance does not clear collision evidence
+            # at this pose. Give another approach priority on the next pass.
+            self.approaches.failed(robot, tuple(self.goal[:2]), explorer.cost_revision)
+        elif code in (105, 106, 208):
+            self.approaches.failed(robot, tuple(self.goal[:2]), explorer.cost_revision,
+                                   collision=code == 106)
+            self.node.get_logger().info(
+                'Navigation rejected this approach; prefer another path on the next selection')
+
+    def reached_message(self) -> str:
+        if self.no_motion_success:
+            return "Goal within tolerance without useful motion; trying another approach"
+        if self.reposition_start is not None:
+            return "Repositioned; checking frontiers again"
+        return "Reached frontier approach"
 
     def before_step(self, explorer):
         peer = self.active_peer()

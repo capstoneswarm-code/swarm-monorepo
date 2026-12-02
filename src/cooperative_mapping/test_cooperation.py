@@ -264,7 +264,8 @@ def main():
             (src/'frontier_explorer.py').write_text(self.source())
             (src/'web_map.py').write_text("TOPIC = '/map'\n")
             (src/'exploration_nav.xml').write_text(
-                '<root><RoundRobin><Wait/><BackUp/></RoundRobin></root>')
+                '<root><RoundRobin><Wait/><BackUp/></RoundRobin>'
+                '<ComputePathToPose/><FollowPath/></root>')
 
             (src/'nav2_params_swarm1.yaml').write_text('''
 global_costmap:
@@ -383,6 +384,35 @@ class ReservationLifecycleTests(unittest.TestCase):
         self.coop.tick()
         self.assertTrue(future.result().accepted)
         self.assertEqual(client.sent, 1)
+
+    def test_corner_collision_loop_survives_in_tolerance_zero_motion_success(self):
+        position = types.SimpleNamespace(x=-1.49, y=-1.73)
+        pose = types.SimpleNamespace(transform=types.SimpleNamespace(translation=position))
+        explorer = types.SimpleNamespace(cost_revision=25)
+        self.coop.kind = 'explore'
+        self.coop.navigation_start = (position.x, position.y)
+        blocked = [-2.05, 1.65, 0.0]
+        close = [-1.79, -1.63, 0.0]
+        self.coop.goal = blocked
+        self.coop.observe_result(explorer, False, 106, pose)
+        self.assertFalse(self.coop.approaches.needs_reposition(close, 26))
+
+        explorer.cost_revision = 26
+        self.coop.goal = close
+        self.coop.observe_result(explorer, True, 0, pose)
+        self.assertIn('without useful motion', self.coop.reached_message())
+        self.assertEqual(self.coop.approaches.collision_count, 1)
+
+        explorer.cost_revision = 27
+        self.coop.goal = blocked
+        self.coop.observe_result(explorer, False, 106, pose)
+        self.assertTrue(self.coop.approaches.needs_reposition(close, 32))
+        self.assertEqual(self.coop.approaches.last_collision_goal, tuple(blocked[:2]))
+
+        # Actual progress following a later successful run clears the trigger.
+        position.y += 0.45
+        self.coop.observe_result(explorer, True, 0, pose)
+        self.assertFalse(self.coop.approaches.needs_reposition(close, 33))
 
     def test_home_goal_does_not_yield_as_frontier(self):
         self.receive()

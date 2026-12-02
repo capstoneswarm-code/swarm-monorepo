@@ -68,9 +68,7 @@ if self.future is None and not self.cooperation.dispatch_allowed():
                     continue
                 for stmt in condition.body:
                     if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant) and stmt.value.value == 'Reached frontier approach':
-                        stmt.value = ast.parse(
-                            "'Repositioned; checking frontiers again' if self.cooperation.reposition_start "
-                            "is not None else 'Reached frontier approach'", mode='eval').body
+                        stmt.value = ast.parse('self.cooperation.reached_message()', mode='eval').body
         elif node.name == 'publish_frontiers':
             for call in ast.walk(node):
                 if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
@@ -104,7 +102,7 @@ if self.cooperation.peer_exploring():
                 arg = ast.parse(f'self.cooperation.approaches.at({x}, {y})', mode='eval').body
                 node.value.keywords.append(ast.keyword(arg='retry_sites', value=arg))
             defer = statements('''
-if self.cooperation.approaches.repeats_failed_approach(self.goal, self.cost_revision):
+if self.cooperation.approaches.needs_reposition(self.goal, self.cost_revision):
     self.goal = self.cooperation.choose_open_area(
         self, (pos.x, pos.y), args.radius, reachable, connected_candidates)
     if self.goal is None:
@@ -120,6 +118,14 @@ if peer_reserved_all:
     return
 ''') + [self.generic_visit(node)] + defer
         return self.generic_visit(node)
+
+    def visit_Constant(self, node):
+        if self.in_explorer and node.value == 'exploration_nav.xml':
+            tree = ast.parse(
+                "'reposition_nav.xml' if self.cooperation.reposition_start is not None "
+                "else 'exploration_nav.xml'", mode='eval').body
+            return ast.copy_location(tree, node)
+        return node
 
     def visit_Call(self, node):
         if (self.in_explorer and isinstance(node.func, ast.Attribute)
@@ -211,6 +217,42 @@ def guard_backup(tree_path: Path) -> None:
     tree.write(tree_path, encoding='unicode')
 
 
+def reposition_profile(config: dict) -> None:
+    params = config["controller_server"]["ros__parameters"]
+    params.setdefault("controller_plugins", ["FollowPath"]).append("RepositionFollowPath")
+    params.setdefault("goal_checker_plugins", ["explore_goal_checker"]).append("reposition_goal_checker")
+    profile = dict(params["FollowPath"])
+    profile.update(
+        desired_linear_vel=min(profile["desired_linear_vel"], 0.18),
+        lookahead_dist=min(profile["lookahead_dist"], 0.40),
+        use_velocity_scaled_lookahead_dist=False,
+        use_collision_detection=True,
+    )
+    params["RepositionFollowPath"] = profile
+    params["reposition_goal_checker"] = dict(
+        plugin="nav2_controller::SimpleGoalChecker", xy_goal_tolerance=0.20,
+        yaw_goal_tolerance=3.141592653589793, stateful=True,
+    )
+
+
+def reposition_tree(source: Path, output: Path) -> None:
+    """Plan and follow one short escape attempt through the normal Nav2 chain."""
+    original = ET.parse(source)
+    planner = original.find(".//ComputePathToPose")
+    follow = original.find(".//FollowPath")
+    if planner is None or follow is None:
+        raise ValueError(f"Cannot build reposition behavior tree from {source}")
+    root = ET.Element("root", BTCPP_format="4", main_tree_to_execute="MainTree")
+    bt = ET.SubElement(root, "BehaviorTree", ID="MainTree")
+    seq = ET.SubElement(bt, "Sequence", name="Reposition")
+    planner.set("planner_id", "GridBased")
+    follow.set("controller_id", "RepositionFollowPath")
+    follow.set("goal_checker_id", "reposition_goal_checker")
+    seq.extend((planner, follow))
+    ET.indent(root, space="  ")
+    ET.ElementTree(root).write(output, encoding="unicode")
+
+
 def steer_profile(config: dict, robot: str) -> None:
     """Help swarm1 clear its measured pivot breakaway threshold."""
     if robot != 'swarm1':
@@ -288,6 +330,7 @@ def prepare(root, robot):
         controller['desired_linear_vel'] = min(
             controller['desired_linear_vel'], smoothing['max_velocity'][0])
     steer_profile(config, robot)
+    reposition_profile(config)
     # Normalize behavior-tree paths without touching hardware calibration.
     nav = config['bt_navigator']['ros__parameters']
     for key in ('default_nav_to_pose_bt_xml', 'default_nav_through_poses_bt_xml'):
@@ -306,6 +349,7 @@ def prepare(root, robot):
     for name in ('exploration_nav.xml', 'home_nav.xml'):
         if (folder/name).is_file():
             guard_backup(folder/name)
+    reposition_tree(folder/'exploration_nav.xml', folder/'reposition_nav.xml')
     overlay = folder/'frontier_overlay.py'
     if overlay.is_file():
         code = overlay.read_text()

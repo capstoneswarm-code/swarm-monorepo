@@ -43,12 +43,12 @@ supervise the first run and confirm the displayed alignment before relying on it
 ## Install
 
 1. Stop the old cooperative or standalone launches on both Pis.
-2. Copy `cooperative_mapping_v7.zip` into `~/Downloads` on **both** Pis.
+2. Copy `cooperative_mapping_v8.zip` into `~/Downloads` on **both** Pis.
 3. On each Pi:
 
 ```bash
 cd ~/Documents/swarm-mono
-python3 -m zipfile -e ~/Downloads/cooperative_mapping_v7.zip src/
+python3 -m zipfile -e ~/Downloads/cooperative_mapping_v8.zip src/
 sudo apt install python3-opencv python3-scipy python3-numpy python3-yaml openssh-client
 python3 -m unittest discover -s src/cooperative_mapping -v
 ```
@@ -184,3 +184,10 @@ spot remains, the robot holds. No timed cooldown was added.
 The cooperative bridge retries transient IMU I/O during initialization only.
 If it still reports an I2C error, shut down the Pi and power cycle the robot
 and sensor before relaunching; don't bypass the IMU or run with stale data.
+
+A success inside goal tolerance without useful motion does not clear the
+collision history. Following two controller collision aborts without moving
+away, the explorer tries open-space repositioning even if the costmap has
+updated. Repositioning uses a short-lookahead Nav2 controller, capped at
+0.18 m/s, with the same collision policies and a 0.20 m arrival tolerance.
+It plans one attempt for that spot and can select another if it fails.
