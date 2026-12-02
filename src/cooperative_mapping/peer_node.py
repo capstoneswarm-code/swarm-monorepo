@@ -22,7 +22,7 @@ from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from core import Grid, MAX_BODY, SEPARATION, agreement, inverse, merge, near_transform, register, transform
-from distributed import ScanMatcher, compose, consensus
+from distributed import ScanMatcher, compose, consensus, worthwhile_refinement
 from diagnostics import Diagnostics
 from inspection import Inspector, pose_state
 from map_archive import SharedArchive
@@ -57,6 +57,8 @@ class PeerNode(Node):
         self.lock = threading.RLock()
         self.stop = threading.Event()
         self.raw_msg = self.raw = self.packet = self.remote_map = None
+        self.last_map_pub_at = -math.inf
+        self.last_map_revision = None
         self.raw_at = self.pose_at = self.peer_at = self.intent_at = -math.inf
         self.pose = self.intent = self.remote = self.alignment = self.output = None
         self.scan = self.edge = None
@@ -381,13 +383,15 @@ class PeerNode(Node):
             self.edge, self.edge_at = edge, scan[3]
         remote_edge = remote.get("edge")
         if (not self.owner or edge is None or not remote_edge or remote_edge["epochs"] != epochs
+                or remote.get("accepted") != active["id"] or remote.get("lineage") != active["lineage"]
                 or remote_edge["id"] != active["id"] or not pose_ok(remote_edge["pose"])):
             return
         pair = scan_id, remote_edge["scan"]
         if self.last_pair and (pair[0] == self.last_pair[0] or pair[1] == self.last_pair[1]):
             return
         refined = consensus(canonical, edge["pose"], remote_edge["pose"])
-        if refined is None or agreement(local, peer, refined) is None:
+        if (refined is None or not worthwhile_refinement(canonical, refined)
+                or agreement(local, peer, refined) is None):
             return
         self.last_pair = pair
         grid = merge(local, peer, refined)
@@ -472,9 +476,17 @@ class PeerNode(Node):
     def publish_map(self) -> None:
         with self.lock:
             now = time.monotonic()
-            grid = self.output["grid"] if self.paired(now) else self.raw
-            if grid is None or now-self.raw_at > MAP_TTL:
+            paired = self.paired(now)
+            grid = self.output["grid"] if paired else self.raw
+            packet = self.output["packet"] if paired else self.packet
+            if grid is None or packet is None or now-self.raw_at > MAP_TTL:
                 return
+            revision = (paired, packet["revision"])
+            # Keep the explorer's freshness heartbeat, but avoid repeatedly
+            # rebuilding Nav2's static layer for the same occupancy grid.
+            if revision == self.last_map_revision and now-self.last_map_pub_at < 4.0:
+                return
+            self.last_map_revision, self.last_map_pub_at = revision, now
         msg = OccupancyGrid()
         msg.header.frame_id = "map"
         msg.header.stamp = self.get_clock().now().to_msg()

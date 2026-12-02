@@ -86,3 +86,10 @@ def consensus(prior: tuple, local: tuple, remote: tuple) -> tuple | None:
         angle_delta(prior[2] + 0.25 * (angle_delta(local[2], prior[2])
                                       + angle_delta(remote[2], prior[2])), 0),
     )
+
+
+
+def worthwhile_refinement(prior: tuple, refined: tuple) -> bool:
+    """Avoid map-frame churn for corrections smaller than roughly a map cell."""
+    return (math.dist(prior[:2], refined[:2]) >= 0.025
+            or abs(angle_delta(refined[2], prior[2])) >= 0.005)

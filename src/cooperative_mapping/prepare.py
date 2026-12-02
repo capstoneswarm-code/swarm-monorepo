@@ -99,8 +99,11 @@ if not mask.any():
         return
     approach_count = int(self.candidates().sum())
     if approach_count:
-        self.note(f"No reachable frontier: {approach_count} approach cells disconnected in the global costmap "
-                  f"(start cell cost {start_cost})")
+        if start_cost == 253:
+            self.note("No reachable frontier: the global costmap puts the robot inside the inflated obstacle footprint (253)")
+        else:
+            self.note(f"No reachable frontier: {approach_count} approach cells disconnected in the global costmap "
+                      f"(start cell cost {start_cost})")
         return
 ''')
                     break
@@ -268,6 +271,11 @@ def guard_backup(tree_path: Path) -> None:
         sequence = ET.SubElement(bt, 'Sequence', name='CooperativeRecovery')
         ET.SubElement(sequence, 'Script', code='cooperative_wait_used := 0')
         sequence.append(original)
+        for clearing in original.findall(".//Sequence[@name='ClearingActions']"):
+            # Clearing before the single Wait is useful. After that wait and
+            # the next failed attempt, let the explorer change approaches.
+            # This does not change the separate progress-failure BackUp branch.
+            clearing.insert(0, ET.Element('ScriptCondition', code='cooperative_wait_used == 0'))
         for parent in list(original.iter()):
             for index, child in enumerate(list(parent)):
                 if child.tag != 'Wait':
@@ -316,6 +324,19 @@ def reposition_tree(source: Path, output: Path) -> None:
     seq.extend((planner, follow))
     ET.indent(root, space="  ")
     ET.ElementTree(root).write(output, encoding="unicode")
+
+
+def use_measured_planning_footprint(launch: str) -> str:
+    """Cooperative planning uses the measured footprint and the existing padding."""
+    if 'def configured_params(' not in launch:
+        return launch
+    radius = 'radius + 0.04 if name == "global_costmap" else radius'
+    explorer = 'str(radius + 0.04)'
+    if launch.count(radius) != 1 or launch.count(explorer) != 1:
+        raise ValueError('Unexpected planning radius calculation in nav2.launch.py')
+    result = launch.replace(radius, 'radius', 1).replace(explorer, 'str(radius)', 1)
+    compile(result, '<cooperative nav2.launch>', 'exec')
+    return result
 
 
 def steer_profile(config: dict, robot: str) -> None:
@@ -427,6 +448,7 @@ def prepare(root, robot):
                             '        eligible &= allowed_connected\n' + marker, 1)
         overlay.write_text(code)
     (folder/'frontier_explorer.py').write_text(patched)
+    (folder/'nav2.launch.py').write_text(use_measured_planning_footprint(launch_source))
     (folder/config_path.name).write_text(yaml.safe_dump(config, sort_keys=False))
     # Compatibility with launch versions that still load the unsuffixed name.
     (folder/'nav2_params.yaml').write_text(yaml.safe_dump(config, sort_keys=False))

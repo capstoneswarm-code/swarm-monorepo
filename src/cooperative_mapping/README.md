@@ -43,12 +43,12 @@ supervise the first run and confirm the displayed alignment before relying on it
 ## Install
 
 1. Stop the old cooperative or standalone launches on both Pis.
-2. Copy `cooperative_mapping_v10.zip` into `~/Downloads` on **both** Pis.
+2. Copy `cooperative_mapping_v11.zip` into `~/Downloads` on **both** Pis.
 3. On each Pi:
 
 ```bash
 cd ~/Documents/swarm-mono
-python3 -m zipfile -e ~/Downloads/cooperative_mapping_v10.zip src/
+python3 -m zipfile -e ~/Downloads/cooperative_mapping_v11.zip src/
 sudo apt install python3-opencv python3-scipy python3-numpy python3-yaml openssh-client
 python3 -m unittest discover -s src/cooperative_mapping -v
 ```
@@ -220,3 +220,19 @@ nearby reposition attempt, even if the costmap refreshes. It must still
 have a Nav2 route and pass collision checks. When no frontier is reachable,
 the explorer distinguishes disconnected approach cells from an empty
 frontier set; known free floor alone is not a frontier.
+
+The cooperative global planner and frontier selector use the measured robot
+radius with existing padding, without the single-robot profile's extra 4 cm
+planning margin. The local costmap, RPP collision prediction, peer guard and
+Collision Monitor remain active. Cost **253** means the global costmap places
+the robot inside an inflated obstacle footprint; the white SLAM image does not
+show that planner-only inflation. If a wall or disconnected route remains
+inside the measured footprint, the robot still holds.
+
+After one Wait, a failed collision retry now returns to goal selection instead
+of cycling through more global/local costmap clears. The progress-failure
+BackUp rule still applies. Shared map refinement ignores sub-cell corrections
+and waits for peer acknowledgement before advancing the alignment version.
+Unchanged maps are republished as a heartbeat every four seconds rather than
+on every map timer tick. These changes reduce avoidable churn; they do not
+repair lost ROS TF.
