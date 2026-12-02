@@ -18,6 +18,16 @@ def scan_clearance(points: np.ndarray) -> float:
     return float(np.hypot(points[:, 0], points[:, 1]).min(initial=math.inf))
 
 
+def closest_return(points: np.ndarray) -> str:
+    """Describe the nearest live return in base_link for a stopped robot."""
+    if not len(points):
+        return 'no LiDAR returns'
+    ranges = np.hypot(points[:, 0], points[:, 1])
+    i = int(ranges.argmin())
+    x, y = points[i, :2]
+    return f'closest LiDAR return {ranges[i]:.2f} m (x={x:+.2f}, y={y:+.2f} m)'
+
+
 def outer_stop_clear(points: np.ndarray, radius: float) -> bool:
     return scan_clearance(points) > (radius+_OUTER_PADDING)/math.cos(math.pi/32)+0.01
 
@@ -84,9 +94,11 @@ class WallEscape:
     def __init__(self) -> None:
         self.anchor: tuple | None = None
         self.used: set[tuple] = set()
+        self.rejection = ''
 
     def choose(self, grid: np.ndarray, geometry: tuple, pose: tuple,
                radius: float, *, scan: np.ndarray | None = None) -> tuple[tuple, int, float] | None:
+        self.rejection = ''
         if self.anchor is not None:
             angle = pose[2]-self.anchor[2]
             if (math.dist(pose[:2], self.anchor[:2]) >= 0.12
@@ -101,6 +113,7 @@ class WallEscape:
         r0, r1 = max(0, row-padding), min(grid.shape[0], row+padding+1)
         c0, c1 = max(0, col-padding), min(grid.shape[1], col+padding+1)
         if r0 >= r1 or c0 >= c1:
+            self.rejection = 'robot is outside the map'
             return None
         rows, cols = np.nonzero(grid[r0:r1, c0:c1] != 0)
         bx = (cols+c0+0.5)*resolution
@@ -116,18 +129,25 @@ class WallEscape:
 
         start_clearance = clearance(u, v)
         floor = radius+_HARD_PADDING
-        if start_clearance < floor or (scan is None and start_clearance > radius+0.20):
+        if start_clearance < floor:
+            self.rejection = f'map clearance at robot {start_clearance:.2f} m; need {floor:.2f} m'
+            return None
+        if scan is None and start_clearance > radius+0.20:
+            self.rejection = 'no nearby obstacle in map'
             return None
         # A distant mapped wall may get closer while escaping a nearby live
         # obstacle that is missing from the map. Still require its full clearance.
         map_margin = min(start_clearance, radius+0.20)-0.008
         better = []
+        attempted = live_blocked = map_blocked = 0
         for direction in (1, -1):
             for distance in (VERY_SHORT_RETREAT_M, SHORT_RETREAT_M, RETREAT_DISTANCE):
                 key = (direction, distance)
                 if key in self.used:
+                    attempted += 1
                     continue
                 if scan is not None and not scan_escape_clear(scan, radius, direction, distance):
+                    live_blocked += 1
                     continue
                 steps = math.ceil(distance/min(resolution/4, 0.01))
                 du = direction*math.cos(heading-yaw)*distance
@@ -136,11 +156,18 @@ class WallEscape:
                 # Half a sample interval covers possible clearance dips between samples.
                 if (min(path) < max(floor + distance/(2*steps), map_margin)
                         or (scan is None and path[-1] < start_clearance+0.04)):
+                    map_blocked += 1
                     continue
                 better.append((distance >= SHORT_RETREAT_M,
                                min(path[-1], radius+0.32)-0.20*distance,
                                direction, distance))
         if not better:
+            self.rejection = ', '.join(
+                f'{count} {reason}' for count, reason in (
+                    (live_blocked, 'rejected by live scan'),
+                    (map_blocked, 'rejected by map clearance'),
+                    (attempted, 'already tried'),
+                ) if count)
             return None
         _, _, direction, distance = max(better)
         return ((x+direction*distance*math.cos(heading),

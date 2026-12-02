@@ -1,5 +1,6 @@
 """Create a cooperative runtime COPY; never write to wheel_ekf_demo."""
 import ast
+import math
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
@@ -472,22 +473,6 @@ def retreat_trees(folder: Path) -> None:
             ET.ElementTree(root).write(folder/f"yield_{direction}{suffix}_nav.xml", encoding="unicode")
 
 
-def use_measured_planning_footprint(launch: str) -> str:
-    """Cooperative planning uses the measured footprint and the existing padding."""
-    if 'def configured_params(' not in launch:
-        return launch
-    radius = 'radius + 0.04 if name == "global_costmap" else radius'
-    explorer = 'str(radius + 0.04)'
-    stop = '    config["collision_monitor"]["ros__parameters"]["StopZone"]["radius"] = radius + 0.07'
-    if launch.count(radius) != 1 or launch.count(explorer) != 1 or launch.count(stop) != 1:
-        raise ValueError('Unexpected planning radius calculation in nav2.launch.py')
-    result = launch.replace(radius, 'radius', 1).replace(explorer, 'str(radius)', 1)
-    result = result.replace(stop, stop+'\n    from wall_escape import configure_escape_stop\n'
-                           '    configure_escape_stop(config, radius)', 1)
-    compile(result, '<cooperative nav2.launch>', 'exec')
-    return result
-
-
 def steer_profile(config: dict, robot: str) -> None:
     """Prefer rolling arcs and avoid repeatedly asking for sub-deadband speed."""
     server = config['controller_server']['ros__parameters']
@@ -523,25 +508,13 @@ def align_navigation_frames(config: dict) -> None:
     config['behavior_server']['ros__parameters']['local_frame'] = local['global_frame']
 
 
-def reduce_mapping_load(launch: str) -> str:
-    """Reduce scan matching and grid work in the cooperative runtime only."""
-    anchor = '    params = folder / "slam_mapping.generated.yaml"'
-    if launch.count(anchor) != 1:
-        raise ValueError('Unexpected SLAM parameter output in mapping.launch.py')
-    tuning = """    slam = config["slam_toolbox"]["ros__parameters"]
-    slam["resolution"] = max(0.05, slam["resolution"])
-    slam["map_update_interval"] = max(2.0, slam["map_update_interval"])
-    slam["minimum_travel_distance"] = max(0.05, slam["minimum_travel_distance"])
-    slam["minimum_travel_heading"] = max(0.05, slam["minimum_travel_heading"])
-
-"""
-    result = launch.replace(anchor, tuning + anchor, 1)
-    compile(result, '<cooperative mapping.launch>', 'exec')
-    return result
-
-
 def patch_bridge(source: str, robot: str) -> str:
     """Preserve the per-robot pivot cap and settle briefly after a real pivot."""
+    source = source.replace(
+        'default=Path(__file__).with_name("hardware.yaml")',
+        f'default=Path(__file__).resolve().parents[2] / "config/local/{robot}/hardware.yaml"',
+        1,
+    )
     if robot == 'swarm1':
         anchor = 'abs(angular) / 2.0'
         if source.count(anchor) != 1:
@@ -567,26 +540,50 @@ def patch_bridge(source: str, robot: str) -> str:
     return source
 
 
-def prepare(root, robot):
+def config_file(config_dir: Path, robot: str, name: str) -> Path:
+    """Select the robot's local YAML/XML override, if present."""
+    local = config_dir/'local'/robot/name
+    if local.suffix in ('.yaml', '.xml') and local.is_file():
+        return local
+    return config_dir/name
+
+
+def validate_lidar(path: Path) -> None:
+    """Catch invalid mount values before bringup can start the hardware."""
+    config = yaml.safe_load(path.read_text(encoding='utf-8'))
+    mount = config.get('mount') if isinstance(config, dict) else None
+    if not isinstance(mount, dict) or any(
+            type(mount.get(axis)) not in (int, float) or not math.isfinite(mount[axis])
+            for axis in ('x', 'y', 'z', 'yaw', 'pitch', 'roll')):
+        raise ValueError(f'{path}: mount must define finite x, y, z, yaw, pitch and roll')
+    driver = config.get('driver')
+    if not isinstance(driver, dict) or not isinstance(driver.get('frame_id'), str) or not driver['frame_id']:
+        raise ValueError(f'{path}: driver must define a nonempty frame_id')
+
+
+def prepare(root: Path | str, robot: str) -> Path:
+    if robot not in ('swarm1', 'swarm2'):
+        raise ValueError(f'Unknown robot: {robot}')
     root = Path(root).resolve()
     source = root/'src/wheel_ekf_demo'
-    folder = root/'src/cooperative_mapping/runtime'/robot
-    required = ['nav2.launch.py', 'mapping.launch.py', 'frontier_explorer.py',
-                'robot_demo.py', 'hardware.py', 'demo_core.py', 'ekf.yaml',
-                f'nav2_params_{robot}.yaml', 'manual_nav.xml', 'exploration_nav.xml']
-    for name in required:
+    cooperative = root/'src/cooperative_mapping'
+    config_dir = cooperative/'config'
+    folder = cooperative/'runtime'/robot
+    required_configs = [
+        'nav2.launch.py', 'mapping.launch.py', 'ekf.yaml', 'slam_mapping.yaml',
+        'lidar.yaml', f'nav2_params_{robot}.yaml',
+        'manual_nav.xml', 'exploration_nav.xml', 'home_nav.xml',
+    ]
+    assets = {name: config_file(config_dir, robot, name) for name in required_configs}
+    for path in assets.values():
+        if not path.is_file():
+            raise FileNotFoundError(f'Missing cooperative configuration: {path}')
+    for name in ('frontier_explorer.py', 'robot_demo.py', 'hardware.py', 'demo_core.py'):
         if not (source/name).is_file():
-            raise FileNotFoundError(f'Missing current single-robot file: {source/name}')
+            raise FileNotFoundError(f'Missing shared single-robot module: {source/name}')
     patched = patch_explorer((source/'frontier_explorer.py').read_text())
-    launch_source = (source/'nav2.launch.py').read_text()
-    mapping = reduce_mapping_load((source/'mapping.launch.py').read_text())
-    launch_tree = ast.parse(launch_source)
-    roots = [n for n in launch_tree.body if isinstance(n, ast.Assign)
-             and any(isinstance(t, ast.Name) and t.id == 'FOLDER' for t in n.targets)]
-    if len(roots) != 1 or '__file__' not in ast.unparse(roots[0].value):
-        raise ValueError('Expected launch FOLDER to derive from __file__; refusing to risk writing outside the runtime copy')
-    # All validation before creating/updating the cooperative runtime.
-    config_path = source/f'nav2_params_{robot}.yaml'
+    validate_lidar(assets['lidar.yaml'])
+    config_path = assets[f'nav2_params_{robot}.yaml']
     config = yaml.safe_load(config_path.read_text())
     config['global_costmap']['global_costmap']['ros__parameters']['static_layer']['map_topic'] = '/swarm/merged_map'
     align_navigation_frames(config)
@@ -623,13 +620,19 @@ def prepare(root, robot):
     for key in ('default_nav_to_pose_bt_xml', 'default_nav_through_poses_bt_xml'):
         if nav.get(key):
             name = Path(nav[key]).name
-            if not (source/name).is_file():
-                raise FileNotFoundError(f'Missing behavior tree: {source/name}')
+            path = config_file(config_dir, robot, name)
+            if path.suffix != '.xml' or not path.is_file():
+                raise FileNotFoundError(f'Missing cooperative behavior tree: {path}')
+            assets[name] = path
             nav[key] = str(folder/name)
     folder.mkdir(parents=True, exist_ok=True)
     for path in source.iterdir():
-        if path.is_file() and path.suffix in ('.py', '.yaml', '.xml', '.sh', '.html') and 'generated' not in path.name:
+        if (path.is_file() and path.suffix in ('.py', '.html')
+                and not path.name.endswith('.launch.py')):
             shutil.copy2(path, folder/path.name)
+    for name, path in assets.items():
+        if path != config_path:
+            shutil.copy2(path, folder/name)
     bridge = folder/'robot_demo.py'
     if 'class NavVelocity:' in bridge.read_text():
         bridge.write_text(patch_bridge(bridge.read_text(), robot))
@@ -653,15 +656,9 @@ def prepare(root, robot):
                             '        eligible &= allowed_connected\n' + marker, 1)
         overlay.write_text(code)
     (folder/'frontier_explorer.py').write_text(patched)
-    (folder/'nav2.launch.py').write_text(use_measured_planning_footprint(launch_source))
-    (folder/'mapping.launch.py').write_text(mapping)
     (folder/config_path.name).write_text(yaml.safe_dump(config, sort_keys=False))
     # Compatibility with launch versions that still load the unsuffixed name.
     (folder/'nav2_params.yaml').write_text(yaml.safe_dump(config, sort_keys=False))
-    # Some launch files use a different parameter source; refuse a mismatch.
-    launch = (folder/'nav2.launch.py').read_text()
-    if 'nav2_params' not in launch:
-        raise ValueError('Launch file does not select a recognized Nav2 parameter file')
     viewer = folder/'web_map.py'
     if viewer.is_file():
         class ViewerMap(ast.NodeTransformer):

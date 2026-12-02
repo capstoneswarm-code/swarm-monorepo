@@ -255,23 +255,23 @@ def main():
             root = Path(tmp)
             src = root/'src/wheel_ekf_demo'
             src.mkdir(parents=True)
-            names = ['nav2.launch.py', 'mapping.launch.py', 'frontier_explorer.py',
-                     'robot_demo.py', 'hardware.py', 'demo_core.py', 'ekf.yaml',
-                     'nav2_params_swarm1.yaml', 'manual_nav.xml', 'exploration_nav.xml', 'web_map.py']
-            for name in names:
-                (src/name).write_text('# nav2_params\n')
-            (src/'nav2.launch.py').write_text('from pathlib import Path\nFOLDER = Path(__file__).resolve().parent\n# nav2_params\n')
-            (src/'mapping.launch.py').write_text(
-                'def write_params(folder, config):\n'
-                '    params = folder / "slam_mapping.generated.yaml"\n')
+            configs = root/'src/cooperative_mapping/config'
+            configs.mkdir(parents=True)
+            for name in ('robot_demo.py', 'hardware.py', 'demo_core.py',
+                         'nav2.launch.py', 'mapping.launch.py', 'ekf.yaml'):
+                (src/name).write_text('standalone only\n')
+            actual = Path(__file__).resolve().parent/'config'
+            for name in ('nav2.launch.py', 'mapping.launch.py', 'lidar.yaml',
+                         'slam_mapping.yaml', 'ekf.yaml', 'home_nav.xml'):
+                (configs/name).write_bytes((actual/name).read_bytes())
             (src/'frontier_explorer.py').write_text(self.source())
             (src/'web_map.py').write_text("TOPIC = '/map'\n")
-            (src/'manual_nav.xml').write_text('<root><BehaviorTree><AlwaysSuccess/></BehaviorTree></root>')
-            (src/'exploration_nav.xml').write_text(
+            (configs/'manual_nav.xml').write_text('<root><BehaviorTree><AlwaysSuccess/></BehaviorTree></root>')
+            (configs/'exploration_nav.xml').write_text(
                 '<root><RoundRobin><Wait/><BackUp/></RoundRobin>'
                 '<ComputePathToPose/><FollowPath/></root>')
 
-            (src/'nav2_params_swarm1.yaml').write_text('''
+            (configs/'nav2_params_swarm1.yaml').write_text('''
 global_costmap:
   global_costmap:
     ros__parameters:
@@ -304,10 +304,17 @@ bt_navigator:
   ros__parameters:
     default_nav_to_pose_bt_xml: ~/Documents/swarm-mono/src/wheel_ekf_demo/manual_nav.xml
 ''')
+            local = configs/'local/swarm1'
+            local.mkdir(parents=True)
+            (local/'lidar.yaml').write_text((configs/'lidar.yaml').read_text().replace('  x: 0.0', '  x: 0.06'))
             before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in src.iterdir()}
             folder = prepare(root, 'swarm1')
             after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in src.iterdir()}
             self.assertEqual(before, after)
+            for name in ('mapping.launch.py', 'nav2.launch.py', 'ekf.yaml', 'slam_mapping.yaml'):
+                self.assertEqual((configs/name).read_bytes(), (folder/name).read_bytes())
+            self.assertEqual((local/'lidar.yaml').read_bytes(), (folder/'lidar.yaml').read_bytes())
+            self.assertFalse((folder/'hardware.yaml').exists())
             self.assertIn('/swarm/merged_map', (folder/'nav2_params_swarm1.yaml').read_text())
             self.assertIn('/swarm/checked_cmd_vel', (folder/'nav2_params_swarm1.yaml').read_text())
             self.assertIn(str(folder/'manual_nav.xml'), (folder/'nav2_params_swarm1.yaml').read_text())
@@ -536,7 +543,9 @@ class ReservationLifecycleTests(unittest.TestCase):
             self.assertIn('fresh local scan', self.coop.wall_recovery_status)
             self.coop.observe_wall_scan(np.array([(0.15, 0.)]), 9.70, 0.14)
             self.assertIsNone(choose())
-            self.assertIn('no verified', self.coop.wall_recovery_status)
+            self.assertIn('6 rejected by live scan', self.coop.wall_recovery_status)
+            self.assertIn('closest LiDAR return 0.15 m (x=+0.15, y=+0.00 m)',
+                          self.coop.wall_recovery_status)
             self.coop.observe_wall_scan(np.array([(0.50, 0.)]), 9.71, 0.14)
             self.assertIsNone(choose())
             self.assertIn('confirming', self.coop.wall_recovery_status)

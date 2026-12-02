@@ -14,11 +14,12 @@ from uuid import uuid4
 from prepare import prepare
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--robot', choices=['swarm1', 'swarm2'], default=socket.gethostname().split('.')[0])
     parser.add_argument('--radius', type=float, required=True)
-    parser.add_argument('--hardware-config', type=Path, required=True)
+    parser.add_argument('--hardware-config', type=Path,
+                        help='Override config/local/<robot>/hardware.yaml')
     parser.add_argument('--peer-url', default='http://127.0.0.1:8769')
     parser.add_argument('--peer-ssh', help='USER@PEER_ADDRESS; automatically maintain the SSH tunnel')
     parser.add_argument('--no-explore', action='store_true')
@@ -33,10 +34,13 @@ def main():
         parser.error('--robot must match this Pi hostname (the copied launch selects YAML by hostname)')
     if not 0.03 <= args.radius <= 1.0:
         parser.error('Supply the measured robot radius in meters')
-    hardware = args.hardware_config.expanduser().resolve()
-    if not hardware.is_file():
-        parser.error(f'Hardware configuration is missing: {hardware}')
     home = Path(__file__).resolve().parent
+    profile = home/'config/local'/args.robot/'hardware.yaml'
+    hardware = (args.hardware_config or profile).expanduser().resolve()
+    if not hardware.is_file():
+        parser.error(f'Hardware configuration is missing: {hardware}. '
+                     'Copy the calibration already used on this robot there, '
+                     'or pass it explicitly with --hardware-config.')
     lock = (home/'cooperative.lock').open('w')
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

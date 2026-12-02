@@ -17,7 +17,7 @@ from motion_policy import (
 )
 from retry_selection import ApproachHistory, open_area_goal, straight_retreat
 from route_priority import PeerRouteBlock
-from wall_escape import SHORT_RETREAT_M, WallEscape, outer_stop_clear
+from wall_escape import SHORT_RETREAT_M, WallEscape, closest_return, outer_stop_clear
 
 
 POSE_LOOKUP_GAP_S = 0.35
@@ -304,6 +304,8 @@ class Cooperation:
             goal, direction, distance = move
             self.wall_move = pose, direction, distance
             self.reposition_start = pose[:2]
+        elif scan is not None:
+            self.wall_recovery_status += f': {self.wall.rejection}; {closest_return(scan)}'
         return move
 
     @staticmethod
