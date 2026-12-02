@@ -430,6 +430,37 @@ class ReservationLifecycleTests(unittest.TestCase):
         self.assertTrue(future.result().accepted)
         self.assertEqual(client.sent, 1)
 
+    def test_close_peer_with_no_frontier_can_retreat_without_turning(self):
+        self.receive(exploring=False)
+        self.coop.peer.update(kind=None, goal=None, pose=[0.40, 0.0, 0.0], radius=0.14)
+        grid = np.zeros((60, 60), dtype=np.int8)
+        explorer = types.SimpleNamespace(grid=grid, geometry=(0.05, -1.5, -1.5, 0.0))
+        choose = lambda: self.coop.choose_peer_yield(explorer, (0., 0., 0.), 0.14, None, None)
+        self.assertLess(choose()[0], -0.40)
+        self.assertEqual(self.coop.yield_direction, -1)
+        self.coop.release()
+        grid[:, :23] = 100
+        self.assertIsNone(choose())  # no room behind; a pivot here is unsafe
+        grid[:, :23] = 0
+        self.coop.peer.update(pose=[-0.40, 0.0, 0.0])
+        self.assertGreater(choose()[0], 0.40)
+
+    def test_peer_guard_stall_cancels_navigation_before_yield(self):
+        self.receive()
+        self.coop.peer.update(pose=[0.40, 0.0, 0.0], radius=0.14)
+        self.coop.goal, self.coop.kind = [3, 0, 0], 'explore'
+        cancels = []
+        explorer = types.SimpleNamespace(
+            phase='nav_result', cancel_since=None,
+            _goal_handle=types.SimpleNamespace(cancel_goal_async=lambda: cancels.append(1)))
+        self.coop.on_guard(types.SimpleNamespace(data=self.hooks.PEER_BLOCKED))
+        self.coop.before_step(explorer)
+        self.assertFalse(cancels)
+        self.coop.peer_blocked_since -= 0.65
+        self.coop.before_step(explorer)
+        self.coop.before_step(explorer)
+        self.assertEqual(cancels, [1])
+
     def test_corner_collision_loop_survives_in_tolerance_zero_motion_success(self):
         position = types.SimpleNamespace(x=-1.49, y=-1.73)
         pose = types.SimpleNamespace(transform=types.SimpleNamespace(translation=position))

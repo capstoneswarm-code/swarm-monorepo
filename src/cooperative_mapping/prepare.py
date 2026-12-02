@@ -6,6 +6,8 @@ import xml.etree.ElementTree as ET
 
 import yaml
 
+from motion_policy import RETREAT_DISTANCE
+
 
 def statements(code):
     return ast.parse(code).body
@@ -25,12 +27,15 @@ class ExplorerPatch(ast.NodeTransformer):
         self.in_explorer = False
         if self.use_retry_sites:
             node.body.extend(statements('''
-def try_peer_pull_aside(self, now, pos, reachable):
+def try_peer_pull_aside(self, now, pose, reachable):
     goal = self.cooperation.choose_peer_yield(
-        self, (pos.x, pos.y), args.radius, reachable, connected_candidates)
+        self, pose, args.radius, reachable, connected_candidates)
     if goal is None:
         return False
-    return self.begin_cooperative_reposition(now, goal, "Pulling aside locally; waiting for the peer to stop")
+    tree = {1: "yield_forward_nav.xml", -1: "yield_reverse_nav.xml"}.get(
+        self.cooperation.yield_direction, "reposition_nav.xml")
+    return self.begin_cooperative_reposition(
+        now, goal, "Making room for peer; waiting for the peer to stop", tree)
 
 def try_local_reposition(self, now, pos, reachable):
     robot = (pos.x, pos.y)
@@ -43,12 +48,12 @@ def try_local_reposition(self, now, pos, reachable):
         return True
     return self.begin_cooperative_reposition(now, goal, "Repositioning after repeated navigation failures")
 
-def begin_cooperative_reposition(self, now, goal, reason):
+def begin_cooperative_reposition(self, now, goal, reason, tree="reposition_nav.xml"):
     self.goal = goal
     self.no_frontier_since = None
     request = NavigateToPose.Goal()
     request.pose = self.pose()
-    request.behavior_tree = str(Path(__file__).with_name("reposition_nav.xml"))
+    request.behavior_tree = str(Path(__file__).with_name(tree))
     self.goal_budget_s = 20.0
     self.status_pub.publish(String(data=reason))
     self.get_logger().info(reason)
@@ -86,15 +91,30 @@ self.cooperation.before_step(self)
 if self.future is None and not self.cooperation.dispatch_allowed():
     self.note("Waiting for a fresh peer alignment")
     return
+if self.future is None and self.cooperation.peer_pulling_aside():
+    self.note("Holding still while peer makes room")
+    return
 ''')
+            for i, statement in enumerate(node.body):
+                if isinstance(statement, ast.If) and ast.unparse(statement.test) == 'self.home_requested':
+                    statement.test = ast.parse(
+                        'self.home_requested and not self.cooperation.peer_is_close((pos.x, pos.y, yaw), args.radius)',
+                        mode='eval').body
+                if isinstance(statement, ast.If) and ast.unparse(statement.test) == 'reachable is None':
+                    node.body[i:i] = statements('''
+if self.cooperation.peer_is_close((pos.x, pos.y, yaw), args.radius):
+    if self.try_peer_pull_aside(now, (pos.x, pos.y, yaw), reachable):
+        return
+    self.note("Peer is close; holding for a verified retreat or for the peer to make room")
+    return
+''')
+                    break
             for i, statement in enumerate(node.body):
                 if (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Call)
                         and isinstance(statement.value.func, ast.Name)
                         and statement.value.func.id == 'connected_candidates'):
                     node.body[i+1:i+1] = statements('''
 if not mask.any():
-    if self.try_peer_pull_aside(now, pos, reachable):
-        return
     if self.try_local_reposition(now, pos, reachable):
         return
     approach_count = int(self.candidates().sum())
@@ -180,11 +200,9 @@ if self.cooperation.approaches.needs_reposition(self.goal, self.cost_revision):
         return
     self.get_logger().info(f"Repositioning in open space at ({self.goal[0]:.2f}, {self.goal[1]:.2f}) m")
 ''') if self.use_retry_sites else []
-            pull_aside = 'if self.try_peer_pull_aside(now, pos, reachable): return' if self.use_retry_sites else 'pass'
             return statements(f'''
 {name}, peer_reserved_all = self.cooperation.filter({name}, self.geometry)
 if peer_reserved_all:
-    {pull_aside}
     self.no_frontier_since = None
     self.note("Waiting: peer reserved the remaining frontiers")
     return
@@ -334,6 +352,23 @@ def reposition_tree(source: Path, output: Path) -> None:
     ET.ElementTree(root).write(output, encoding="unicode")
 
 
+def retreat_trees(folder: Path) -> None:
+    """Use bounded straight Nav2 behaviors and their default collision checking."""
+    for forward in (True, False):
+        root = ET.Element("root", BTCPP_format="4", main_tree_to_execute="MainTree")
+        bt = ET.SubElement(root, "BehaviorTree", ID="MainTree")
+        if forward:
+            ET.SubElement(bt, "DriveOnHeading", dist_to_travel=str(RETREAT_DISTANCE), speed="0.15",
+                          time_allowance="15.0")
+        else:
+            ET.SubElement(bt, "BackUp", backup_dist=str(-RETREAT_DISTANCE), backup_speed="0.15",
+                          time_allowance="15.0", error_code_id="{backup_error_code}",
+                          error_msg="{backup_error_msg}")
+        ET.indent(root, space="  ")
+        name = "yield_forward_nav.xml" if forward else "yield_reverse_nav.xml"
+        ET.ElementTree(root).write(folder/name, encoding="unicode")
+
+
 def use_measured_planning_footprint(launch: str) -> str:
     """Cooperative planning uses the measured footprint and the existing padding."""
     if 'def configured_params(' not in launch:
@@ -458,6 +493,11 @@ def prepare(root, robot):
             controller['desired_linear_vel'], smoothing['max_velocity'][0])
     steer_profile(config, robot)
     reposition_profile(config)
+    behaviors = config['behavior_server']['ros__parameters']
+    plugins = behaviors.setdefault('behavior_plugins', ['backup', 'wait'])
+    if 'drive_on_heading' not in plugins:
+        plugins.append('drive_on_heading')
+        behaviors['drive_on_heading'] = {'plugin': 'nav2_behaviors::DriveOnHeading'}
     # Normalize behavior-tree paths without touching hardware calibration.
     nav = config['bt_navigator']['ros__parameters']
     for key in ('default_nav_to_pose_bt_xml', 'default_nav_through_poses_bt_xml'):
@@ -477,6 +517,7 @@ def prepare(root, robot):
         if (folder/name).is_file():
             guard_backup(folder/name)
     reposition_tree(folder/'exploration_nav.xml', folder/'reposition_nav.xml')
+    retreat_trees(folder)
     overlay = folder/'frontier_overlay.py'
     if overlay.is_file():
         code = overlay.read_text()

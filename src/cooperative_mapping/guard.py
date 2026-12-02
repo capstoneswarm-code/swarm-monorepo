@@ -14,7 +14,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from std_msgs.msg import String
 
-from motion_policy import unsafe_motion, unsafe_pull_aside, yield_permissions
+from motion_policy import PEER_BLOCKED, PEER_TRAVEL_MARGIN, unsafe_motion, unsafe_pull_aside, yield_permissions
 
 
 class Guard(Node):
@@ -80,17 +80,17 @@ class Guard(Node):
             else:
                 pause_for, owns, ready = yield_permissions(state, self.robot)
                 body_clearance = self.radius + state["radius"]
-                soft_clearance = body_clearance + 0.52
+                soft_clearance = body_clearance + PEER_TRAVEL_MARGIN
                 if pause_for:
                     reason = "Holding still while peer pulls aside"
                 elif owns and not ready:
                     reason = "Waiting for the peer to come to a stop"
                 elif owns and unsafe_pull_aside(state["local_pose"], state["pose"], v, w,
-                                               soft_clearance, body_clearance+0.18):
+                                               soft_clearance, body_clearance):
                     reason = "Pull-aside path is too close to peer"
                 elif not owns and unsafe_motion(state["local_pose"], state["pose"], v, w,
                                                soft_clearance):
-                    reason = "Yielding: peer is inside the predicted travel envelope"
+                    reason = PEER_BLOCKED
         if reason != self.reason:
             self.status.publish(String(data=reason))
             self.get_logger().info(reason or "Peer motion guard clear")

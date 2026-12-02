@@ -1,6 +1,22 @@
 """ROS-independent policy for the last command gate in cooperative mode."""
 import math
 
+PEER_TRAVEL_MARGIN = 0.52
+PEER_PIVOT_MARGIN = 0.18
+PEER_RETREAT_MARGIN = 0.07
+RETREAT_DISTANCE = 0.45
+PEER_BLOCKED = "Yielding: peer is inside the predicted travel envelope"
+
+
+def away_component(local: tuple | list, peer: tuple | list, direction: float) -> float:
+    """Cosine of the angle between travel and the line away from the peer."""
+    dx, dy = local[0]-peer[0], local[1]-peer[1]
+    distance = math.hypot(dx, dy)
+    if distance == 0.0:
+        return -1.0
+    return math.copysign(1.0, direction) * (
+        dx*math.cos(local[2]) + dy*math.sin(local[2])) / distance
+
 
 def unsafe_motion(local: list, peer: list, linear: float, angular: float,
                   clearance: float) -> bool:
@@ -39,11 +55,15 @@ def yield_permissions(state: dict, robot: str) -> tuple[str | None, bool, bool]:
 
 
 def unsafe_pull_aside(local, peer, linear, angular, travel_clearance, body_clearance) -> bool:
-    """Allow a circular-footprint pivot with a confirmed stationary peer."""
+    """Keep the pivot margin; allow straight separation with a stationary peer."""
     if not (linear or angular):
         return False
-    if math.dist(local[:2], peer[:2]) <= body_clearance:
-        return True
+    distance = math.dist(local[:2], peer[:2])
+    if distance <= body_clearance + PEER_PIVOT_MARGIN:
+        return (distance <= body_clearance + PEER_RETREAT_MARGIN
+                or abs(angular) > 0.05 or abs(linear) <= 1e-6
+                or away_component(local, peer, linear) < 0.5
+                or unsafe_motion(local, peer, linear, angular, travel_clearance))
     if abs(linear) <= 1e-6:
         return False
     return unsafe_motion(local, peer, linear, angular, travel_clearance)

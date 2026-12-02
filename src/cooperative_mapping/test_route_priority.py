@@ -34,7 +34,9 @@ class RouteTests(unittest.TestCase):
 
     def test_pull_aside_allows_turn_away_only_above_body_clearance(self):
         local = [0., 0., 0.]
-        self.assertFalse(unsafe_pull_aside(local, [.56, 0., 0.], 0., 1.0, .80, .46))
-        self.assertTrue(unsafe_pull_aside(local, [.40, 0., 0.], 0., 1.0, .80, .46))
-        self.assertTrue(unsafe_pull_aside(local, [.56, 0., 0.], .12, 0., .80, .46))
-        self.assertFalse(unsafe_pull_aside(local, [.56, 0., 0.], -.12, 0., .80, .46))
+        self.assertFalse(unsafe_pull_aside(local, [.56, 0., 0.], 0., 1.0, .80, .28))
+        self.assertTrue(unsafe_pull_aside(local, [.40, 0., 0.], 0., 1.0, .80, .28))
+        self.assertTrue(unsafe_pull_aside(local, [.40, 0., 0.], .12, 0., .80, .28))
+        self.assertTrue(unsafe_pull_aside(local, [.40, 0., 0.], -.12, .5, .80, .28))
+        self.assertFalse(unsafe_pull_aside(local, [.40, 0., 0.], -.12, 0., .80, .28))
+        self.assertTrue(unsafe_pull_aside(local, [.32, 0., 0.], -.12, 0., .80, .28))

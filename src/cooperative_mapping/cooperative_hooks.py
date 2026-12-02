@@ -12,7 +12,8 @@ from rclpy.qos import QoSProfile, DurabilityPolicy
 from std_msgs.msg import String
 
 from core import SEPARATION, must_yield, separation_mask
-from retry_selection import ApproachHistory, open_area_goal
+from motion_policy import PEER_BLOCKED, PEER_PIVOT_MARGIN, PEER_RETREAT_MARGIN, PEER_TRAVEL_MARGIN
+from retry_selection import ApproachHistory, open_area_goal, straight_retreat
 
 
 POSE_LOOKUP_GAP_S = 0.35
@@ -33,6 +34,9 @@ class Cooperation:
         self.approaches = ApproachHistory()
         self.reposition_start = None
         self.yielding = False
+        self.yield_direction = 0
+        self.yield_start = self.failed_yield = None
+        self.peer_blocked_since: float | None = None
         self.navigation_start = None
         self.no_motion_success = False
         self.local_pose_missing_since: float | None = None
@@ -40,7 +44,14 @@ class Cooperation:
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.publisher = node.create_publisher(String, '/swarm/reservation', 10)
         self.subscription = node.create_subscription(String, '/swarm/peer', self.on_peer, qos)
+        self.guard_subscription = node.create_subscription(String, '/swarm/guard', self.on_guard, qos)
         self.timer = node.create_timer(0.15, self.tick)
+
+    def on_guard(self, msg: String) -> None:
+        if msg.data != PEER_BLOCKED:
+            self.peer_blocked_since = None
+        elif self.peer_blocked_since is None:
+            self.peer_blocked_since = time.monotonic()
 
     def on_peer(self, msg):
         try:
@@ -69,6 +80,10 @@ class Cooperation:
         return bool(self.peer and time.monotonic()-self.peer_at < 0.75
                     and self.peer.get('exploring'))
 
+    def peer_pulling_aside(self) -> bool:
+        peer = self.active_peer()
+        return bool(peer and peer.get('kind') == 'yield')
+
     def publish(self):
         data = dict(robot=self.robot, run_id=self.run_id, goal=self.goal, kind=self.kind, token=self.token)
         self.publisher.publish(String(data=json.dumps(data, allow_nan=False)))
@@ -83,7 +98,7 @@ class Cooperation:
         self.local_pose_missing_since = None
         self.token = uuid4().hex
         self.publish()
-        if self.kind in ('explore', 'yield') and self.active_peer():
+        if self.kind == 'yield' or (self.kind == 'explore' and self.active_peer()):
             future = Future()
             self.pending = (client, request, kwargs, future, time.monotonic())
             return future
@@ -119,6 +134,8 @@ class Cooperation:
 
     def release(self):
         self.yielding = False
+        self.yield_direction = 0
+        self.yield_start = None
         self.reposition_start = None
         self.pending = None
         self.local_pose_missing_since = None
@@ -146,22 +163,48 @@ class Cooperation:
             return [peer['pose'][:2], peer['goal'][:2]]
         return None
 
-    def choose_peer_yield(self, explorer, robot, radius, reachable, connected_candidates):
+    def peer_is_close(self, pose: tuple | list, radius: float) -> bool:
         peer = self.active_peer()
-        if not peer or peer.get('kind') != 'explore' or not peer.get('pose'):
+        return bool(peer and peer.get('pose')
+                    and math.dist(pose[:2], peer['pose'][:2])
+                    <= radius+peer['radius']+PEER_TRAVEL_MARGIN)
+
+    def choose_peer_yield(self, explorer, pose, radius, reachable, connected_candidates):
+        peer = self.active_peer()
+        if not peer or peer.get('kind') == 'yield' or not self.peer_is_close(pose, radius):
             return None
-        distance = math.dist(robot, peer['pose'][:2])
-        if not (radius+peer['radius']+0.18 < distance <= radius+peer['radius']+0.62):
+        robot, other = pose[:2], tuple(peer['pose'][:2])
+        distance = math.dist(robot, other)
+        footprint = radius+peer['radius']
+        if distance <= footprint+PEER_RETREAT_MARGIN:
+            return None
+        if self.failed_yield is not None:
+            previous, previous_peer = self.failed_yield
+            angle = pose[2]-previous[2]
+            if (math.dist(robot, previous[:2]) < 0.14 and math.dist(other, previous_peer) < 0.14
+                    and abs(math.atan2(math.sin(angle), math.cos(angle))) < 0.3):
+                return None
+            self.failed_yield = None
+
+        retreat = straight_retreat(explorer.grid, explorer.geometry, pose, peer['pose'], radius)
+        if retreat is not None:
+            goal, direction = retreat
+        elif reachable is not None and distance > footprint+PEER_PIVOT_MARGIN:
+            # This is a temporary maneuver, not a new exploration reservation.
+            # Keep away from the stopped peer without applying the 2.05 m goal gap.
+            def allowed(mask, geometry):
+                eligible = connected_candidates(mask, geometry, reachable, explorer.cost_geometry)
+                return separation_mask(eligible, geometry, peer['pose'], distance+0.30)
+
+            goal = open_area_goal(explorer.grid, explorer.geometry, robot, radius, other,
+                                  tuple(self.reposition_visited), allowed)
+            direction = 0
+        else:
             return None
 
-        def allowed(mask, geometry):
-            connected = connected_candidates(mask, geometry, reachable, explorer.cost_geometry)
-            eligible, _ = self.filter(connected, geometry)
-            return separation_mask(eligible, geometry, peer['pose'], distance+0.30)
-
-        goal = open_area_goal(explorer.grid, explorer.geometry, robot, radius, peer['pose'],
-                              tuple(self.reposition_visited), allowed)
         if goal is not None:
+            self.yield_start = pose, other
+            self.yield_direction = direction
             self.reposition_start = robot
             self.yielding = True
         return goal
@@ -201,6 +244,13 @@ class Cooperation:
         start = self.reposition_start or self.navigation_start
         progress = start is not None and robot is not None and math.dist(start, robot) >= 0.12
         self.no_motion_success = reached and start is not None and robot is not None and not progress
+        if self.yield_start is not None and robot is not None and code not in (102, 202, 9002):
+            origin, other = self.yield_start
+            if math.dist(robot, other) < math.dist(origin[:2], other)+0.12:
+                self.failed_yield = self.yield_start
+                self.node.get_logger().info('No clearance gained; leaving the next pull-aside to the peer')
+            else:
+                self.failed_yield = None
         if self.reposition_start is not None:
             if self.goal is not None and (reached or code in (105, 106, 208)):
                 self.reposition_visited.extend((self.reposition_start, tuple(self.goal[:2])))
@@ -230,15 +280,26 @@ class Cooperation:
             return "Repositioned; checking frontiers again"
         return "Reached frontier approach"
 
-    def before_step(self, explorer):
+    def before_step(self, explorer) -> None:
         peer = self.active_peer()
-        if (self.kind == 'explore' and peer and peer.get('kind') == 'explore'
-                and must_yield(self.robot, peer['robot'], self.goal, peer.get('goal'), SEPARATION)
-                and explorer.phase == 'nav_result' and explorer._goal_handle is not None
-                and explorer.cancel_since is None):
-            self.node.get_logger().info('Goal conflict within 2.05 m: yielding to swarm1 and choosing again')
+        if (not peer or self.kind not in ('explore', 'home') or explorer.phase != 'nav_result'
+                or explorer._goal_handle is None or explorer.cancel_since is not None):
+            return
+        now = time.monotonic()
+        reason = None
+        if peer.get('kind') == 'yield':
+            reason = 'Holding still for the peer pull-aside'
+        elif (peer.get('pose') and self.peer_blocked_since is not None
+                and now-self.peer_blocked_since >= 0.6):
+            reason = 'Peer blocks the current route; checking for a pull-aside'
+        elif (self.kind == 'explore' and peer.get('kind') == 'explore'
+              and must_yield(self.robot, peer['robot'], self.goal, peer.get('goal'), SEPARATION)):
+            reason = 'Goal conflict within 2.05 m: yielding to swarm1 and choosing again'
+        if reason:
+            self.node.get_logger().info(reason)
+            explorer._cancel_reason = reason
             explorer._goal_handle.cancel_goal_async()
-            explorer.cancel_since = time.monotonic()
+            explorer.cancel_since = now
         # Existing action advancement handles the cancel acknowledgement. Never
         # issue a replacement before the old action has actually terminated.
 

@@ -43,12 +43,12 @@ supervise the first run and confirm the displayed alignment before relying on it
 ## Install
 
 1. Stop the old cooperative or standalone launches on both Pis.
-2. Copy `cooperative_mapping_v13.zip` into `~/Downloads` on **both** Pis.
+2. Copy `cooperative_mapping_v14.zip` into `~/Downloads` on **both** Pis.
 3. On each Pi:
 
 ```bash
 cd ~/Documents/swarm-mono
-python3 -m zipfile -e ~/Downloads/cooperative_mapping_v13.zip src/
+python3 -m zipfile -e ~/Downloads/cooperative_mapping_v14.zip src/
 sudo apt install python3-opencv python3-scipy python3-numpy python3-yaml openssh-client
 python3 -m unittest discover -s src/cooperative_mapping -v
 ```
@@ -200,13 +200,21 @@ segment for scoring. This preference does not make a frontier ineligible or
 guarantee that the eventual routes will be disjoint. Close-range collision and
 goal reservation checks still apply.
 
-If a robot with no available frontier is close enough to block its peer in
-an open junction, it can choose a short local pull-aside target using the
-same open-space selector. It sends the short Nav2 action only once the peer
-guard confirms that it is holding and the odometry reports it has stopped.
-The maneuver must increase separation, respects the peer reservation, and
-still uses LiDAR collision checks. If both ask to yield at once, swarm2 has
-priority. This maneuver does not route either robot home.
+If two robots get close after merging, a blocked navigation action yields
+to a short local pull-aside. The robot can request this even if frontiers
+are still available or its peer has no frontier. It first checks for a
+straight 45 cm move forward or backward that increases separation and stays
+inside known free space. With enough room to turn, it may instead request a
+nearby reachable open area. The short move is not a frontier reservation;
+the 2.05 m separation still applies to exploration goals.
+
+The action starts only after the peer guard has confirmed the other robot
+is stationary for this request. Swarm2 goes first if both request at once.
+The guard keeps the turning margin and only permits straight outward motion
+inside it. The live LiDAR collision zones, Nav2 collision checks, and motion
+watchdog still apply. If an attempted escape gains no clearance, the same
+robot leaves the next move to its peer until their relative positions change.
+If neither has a clear move, both remain stopped.
 
 Once a live shared map is verified, each Pi keeps its last shared view. If
 the peer stops during that run, the viewer labels the shared view offline

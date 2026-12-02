@@ -3,6 +3,42 @@ import math
 
 import numpy as np
 
+from motion_policy import RETREAT_DISTANCE, away_component
+
+
+def straight_retreat(grid: np.ndarray, geometry: tuple, pose: tuple, peer: list,
+                     radius: float) -> tuple[tuple[float, float, float], int] | None:
+    """Find an outward heading with a known-free swept footprint along it."""
+    res, ox, oy, yaw = geometry
+    x, y, heading = pose
+    c, s = math.cos(yaw), math.sin(yaw)
+    u = (c*(x-ox)+s*(y-oy))/res
+    v = (-s*(x-ox)+c*(y-oy))/res
+    r0, c0 = math.floor(v), math.floor(u)
+    pad = math.ceil((RETREAT_DISTANCE+radius+0.05)/res)+2
+    r0, r1 = max(0, r0-pad), min(grid.shape[0], r0+pad+1)
+    c0, c1 = max(0, c0-pad), min(grid.shape[1], c0+pad+1)
+    if r0 >= r1 or c0 >= c1:
+        return None
+    # Include the extent of any cell intersecting the swept disk.
+    margin = (radius+0.02)/res+math.sqrt(0.5)
+    rows, cols = np.ogrid[r0:r1, c0:c1]
+    for direction in (1, -1):
+        if away_component(pose, peer, direction) < 0.5:
+            continue
+        du = direction * math.cos(heading-yaw)*RETREAT_DISTANCE/res
+        dv = direction * math.sin(heading-yaw)*RETREAT_DISTANCE/res
+        if (min(u, u+du) < margin or max(u, u+du) > grid.shape[1]-margin
+                or min(v, v+dv) < margin or max(v, v+dv) > grid.shape[0]-margin):
+            continue
+        dx, dy = cols+0.5-u, rows+0.5-v
+        travel = np.clip((dx*du+dy*dv)/(du*du+dv*dv), 0.0, 1.0)
+        swept = (dx-travel*du)**2+(dy-travel*dv)**2 <= margin**2
+        if not np.any(swept & (grid[r0:r1, c0:c1] != 0)):
+            return (x+direction*RETREAT_DISTANCE*math.cos(heading),
+                    y+direction*RETREAT_DISTANCE*math.sin(heading), heading), direction
+    return None
+
 
 class ApproachHistory:
     """Recent failure costs, anchored to the robot's position with no time gate."""
