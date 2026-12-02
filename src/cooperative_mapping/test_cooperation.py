@@ -16,7 +16,7 @@ from unittest.mock import patch
 import numpy as np
 from scipy import ndimage as ndi
 
-from core import Grid, agreement, inverse, merge, must_yield, register, separation_mask, transform, wall_features
+from core import Grid, agreement, inverse, merge, must_yield, register, separation_mask, transform, validate_fit, wall_features
 from prepare import patch_explorer, prepare
 
 
@@ -141,6 +141,57 @@ class CoreTests(unittest.TestCase):
         a[5:8, :] = a[92:95, :] = 100
         grid = Grid(a, 0.05, 0, 0)
         self.assertIsNone(register(grid, grid))
+
+    def test_small_known_overlap_passes_only_with_corresponding_walls(self):
+        a = np.full((55, 220), -1, dtype=np.int8)
+        b = np.full_like(a, -1)
+        a[:, :110] = b[:, 104:] = 0
+        a[4:51, 106] = b[4:51, 106] = 100
+        local, peer = Grid(a, 0.05, 0, 0), Grid(b, 0.05, 0, 0)
+        quality = agreement(local, peer, (0., 0., 0.))
+        self.assertIsNotNone(quality)
+        self.assertGreaterEqual(quality["overlap_fraction"], 0.04)
+        self.assertLess(quality["overlap_fraction"], 0.12)
+        b[4:51, 106] = 0
+        self.assertIsNone(agreement(local, peer, (0., 0., 0.)))
+
+    def test_seven_feature_pairs_align_distinctive_walls(self):
+        # Asymmetric room and a hall with a rectangular alcove.
+        a = np.zeros((174, 228), dtype=np.int8)
+        a[122:124, 10:211] = 100
+        a[76:78, 79:151] = 100
+        a[64:66, 150:182] = 100
+        a[65:78, 150:152] = a[65:78, 180:182] = 100
+        a[76:78, 182:211] = 100
+        a[19:78, 78:80] = a[19:123, 10:12] = 100
+        a[18:20, 10:80] = 100
+        target = Grid(a, 0.05, -5, -4)
+        pose = (0.23, -0.56, 0.17)
+        peer = reframe(target, pose)
+        # Seven reciprocal candidates, only four inliers; below v6's 18.
+        dst = target.points([123, 77, 19, 65, 36, 60, 90],
+                            [186, 101, 41, 152, 22, 80, 42])
+        src = transform(dst, inverse(pose))
+        src[-3:] += [1.8, -0.3]
+        report = {}
+        fit = validate_fit(target, peer, src, dst,
+                           np.array([True]*4+[False]*3), 1.0, report)
+        self.assertIsNotNone(fit, report)
+        np.testing.assert_allclose(fit[0], pose, atol=1e-8)
+        self.assertEqual(fit[1]["inliers"], 4)
+        self.assertEqual(report["min_overlap"], 0.04)
+
+    def test_sparse_parallel_hall_walls_are_rejected_even_with_grid_overlap(self):
+        a = np.zeros((120, 210), dtype=np.int8)
+        a[32:34, :] = a[88:90, :] = 100
+        target = Grid(a, 0.05, -4, -2.5)
+        dst = target.points([32, 32, 88, 32, 88, 32, 88],
+                            [42, 62, 80, 92, 131, 115, 162])
+        self.assertIsNotNone(agreement(target, target, (0., 0., 0.)))
+        report = {}
+        fit = validate_fit(target, target, dst, dst, np.ones(7, bool), 1.0, report)
+        self.assertIsNone(fit)
+        self.assertIn("more than one direction", report["reason"])
 
     def test_wall_features_retain_edges_at_unknown_space(self):
         data = np.full((60, 60), -1, dtype=np.int8)

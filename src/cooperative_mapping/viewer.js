@@ -206,10 +206,10 @@ async function render(data) {
   const diag = data.registration ?? {};
   const checks = [];
   if (diag.feature_input) checks.push(diag.feature_input);
-  if (Number.isFinite(diag.matches)) checks.push(diag.matches+" mutual matches");
-  if (Number.isFinite(diag.inliers)) checks.push(diag.inliers+" rigid-fit inliers");
-  if (Number.isFinite(diag.overlap_fraction)) checks.push((100*diag.overlap_fraction).toFixed(1)+"% known overlap / 12% minimum");
-  if (Number.isFinite(diag.wall_agreement)) checks.push((100*diag.wall_agreement).toFixed(1)+"% wall agreement / 72% minimum");
+  if (Number.isFinite(diag.matches)) checks.push(diag.matches+" mutual matches"+(diag.min_matches ? " / "+diag.min_matches+" minimum" : ""));
+  if (Number.isFinite(diag.inliers)) checks.push(diag.inliers+" rigid-fit inliers"+(diag.min_inliers ? " / "+diag.min_inliers+" minimum" : ""));
+  if (Number.isFinite(diag.overlap_fraction)) checks.push((100*diag.overlap_fraction).toFixed(1)+"% known overlap"+(diag.min_overlap ? " / "+Math.round(100*diag.min_overlap)+"% minimum" : ""));
+  if (Number.isFinite(diag.wall_agreement)) checks.push((100*diag.wall_agreement).toFixed(1)+"% wall agreement"+(diag.min_wall_agreement ? " / "+Math.round(100*diag.min_wall_agreement)+"% minimum" : ""));
   document.querySelector("#registration").textContent = [diag.reason, ...checks].filter(Boolean).join(" · ");
   const signature = [Boolean(shared),local.run_id,remote.run_id].join("/");
   if (signature !== viewSignature) {

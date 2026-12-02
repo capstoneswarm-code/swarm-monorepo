@@ -12,6 +12,13 @@ from scipy import ndimage as ndi
 MAX_CELLS = 4_000_000
 MAX_BODY = 8_000_000
 SEPARATION = 2.05  # Margin above the requested strict >2 m.
+MIN_FEATURE_MATCHES = 4
+MIN_RIGID_INLIERS = 3
+MIN_KNOWN_OVERLAP = 0.04
+MIN_KNOWN_CELLS = 200
+MIN_WALL_CELLS = 20
+MIN_WALL_AGREEMENT = 0.60
+WALL_TOLERANCE_M = 0.18
 
 
 @dataclass(frozen=True)
@@ -119,7 +126,7 @@ def agreement(target, source, pose, report=None):
         support = 0.0
         if walls:
             distance = ndi.distance_transform_edt(a.data < 65)*a.resolution
-            support = float((distance[ar[occ], ac[occ]] <= 0.18).mean())
+            support = float((distance[ar[occ], ac[occ]] <= WALL_TOLERANCE_M).mean())
         return support, overlap/max(1, len(rows)), overlap, walls
     forward = direction(target, source, pose)
     backward = direction(source, target, inverse(pose))
@@ -129,11 +136,88 @@ def agreement(target, source, pose, report=None):
     walls = min(forward[3], backward[3])
     if report is not None:
         report.update(wall_agreement=support, overlap_fraction=overlap,
-                      overlap_cells=cells, wall_cells=walls)
-    if cells < 800 or walls < 60 or support < 0.72 or overlap < 0.12:
+                      overlap_cells=cells, wall_cells=walls,
+                      min_overlap=MIN_KNOWN_OVERLAP, min_wall_agreement=MIN_WALL_AGREEMENT)
+    if (cells < MIN_KNOWN_CELLS or walls < MIN_WALL_CELLS
+            or support < MIN_WALL_AGREEMENT or overlap < MIN_KNOWN_OVERLAP):
         return None
     return dict(wall_agreement=support, overlap_fraction=overlap,
                 overlap_cells=min(forward[2], backward[2]))
+
+
+def wall_directions_supported(target: Grid, source: Grid, pose: tuple) -> bool:
+    """Refuse a sparse fit supported only by parallel walls in the overlap."""
+    from scipy.spatial import cKDTree
+
+    tr, tc = np.nonzero(target.data >= 65)
+    sr, sc = np.nonzero(source.data >= 65)
+    if min(len(tr), len(sr)) < MIN_WALL_CELLS:
+        return False
+    target_points = target.points(tr, tc)
+    # Sample in metric bins so fine grid resolutions do not dominate support.
+    _, indices = np.unique(np.floor(target_points / 0.04).astype(int), axis=0,
+                           return_index=True)
+    target_points = target_points[indices]
+    if len(target_points) < 13:
+        return False
+    source_points = source.points(sr, sc)
+    source_points = source_points[::max(1, math.ceil(len(source_points)/4000))]
+    mapped = transform(source_points, pose)
+    tree = cKDTree(target_points)
+    d, idx = tree.query(mapped)
+    mapped_cells = target.cells(mapped)
+    rr, cc = mapped_cells.T
+    valid = ((d <= WALL_TOLERANCE_M) & (rr >= 0) & (cc >= 0)
+             & (rr < target.data.shape[0]) & (cc < target.data.shape[1]))
+    overlap = np.flatnonzero(valid)
+    overlap = overlap[target.data[rr[overlap], cc[overlap]] >= 0]
+    support = np.unique(idx[overlap])
+    if len(support) < 10:
+        return False
+    support = support[::max(1, math.ceil(len(support)/250))]
+    d, neighbors = tree.query(target_points[support], k=13)
+    # At a corner the plane fit is ambiguous. Look at nearby straight pieces
+    # instead and require two independently visible wall directions.
+    samples = target_points[neighbors]
+    centered = samples - samples.mean(axis=1, keepdims=True)
+    eigen, axes = np.linalg.eigh(centered.transpose(0, 2, 1) @ centered)
+    lines = (eigen[:, 1] > 3*np.maximum(eigen[:, 0], 1e-9)) & (d[:, -1] < 0.42)
+    normals = axes[lines, :, 0]
+    return (len(normals) >= 10
+            and np.linalg.eigvalsh(normals.T @ normals)[0] >= max(2, 0.10*len(normals)))
+
+
+def validate_fit(target, source, src, dst, good, scale, report):
+    """Check rigid fit evidence before accepting any sparse image match."""
+    report.update(inliers=int(good.sum()), inlier_fraction=float(good.mean()), scale=scale,
+                  min_inliers=MIN_RIGID_INLIERS)
+    if not 0.93 <= scale <= 1.07 or good.sum() < MIN_RIGID_INLIERS or good.mean() < 0.40:
+        report["reason"] = "Insufficient rigid-fit support or inconsistent scale"
+        return None
+    src, dst = src[good], dst[good]
+    spread = np.linalg.eigvalsh(np.cov(src.T))
+    if spread[0] < 0.012 or np.linalg.norm(np.ptp(src, axis=0)) < 0.80:
+        report["reason"] = "Matched features are too clustered or too nearly collinear"
+        return None
+    pose = rigid_fit(src, dst)
+    residual = np.linalg.norm(transform(src, pose)-dst, axis=1)
+    report["median_error_m"] = float(np.median(residual))
+    if np.median(residual) > 0.10 or np.quantile(residual, 0.90) > 0.22:
+        report["reason"] = "Matched features disagree in position"
+        return None
+    quality = agreement(target, source, pose, report)
+    if quality is None:
+        report["reason"] = "Known-space overlap or wall agreement below threshold"
+        return None
+    if len(src) < 10 and not (
+        wall_directions_supported(target, source, pose)
+        and wall_directions_supported(source, target, inverse(pose))
+    ):
+        report["reason"] = "Sparse match needs shared walls in more than one direction"
+        return None
+    report["reason"] = "Candidate passed geometric checks"
+    quality.update(inliers=len(src), matches=len(good), median_error_m=float(np.median(residual)))
+    return pose, quality
 
 
 def _register_features(target, source, report, *, walls):
@@ -159,7 +243,7 @@ def _register_features(target, source, report, *, walls):
             roi = cv2.resize(roi, size, interpolation=cv2.INTER_NEAREST)
             roi = cv2.erode(roi, np.ones((9, 9), np.uint8))
         key, desc = cv2.SIFT_create(nfeatures=3500, contrastThreshold=0.025).detectAndCompute(image, roi)
-        if desc is None or len(key) < 20:
+        if desc is None or len(key) < MIN_FEATURE_MATCHES:
             return None
         p = np.asarray([k.pt for k in key])
         # Resize pixels -> original grid cells -> metric map coordinates.
@@ -176,12 +260,12 @@ def _register_features(target, source, report, *, walls):
     matcher = cv2.BFMatcher(cv2.NORM_L2)
     def pairs(a, b):
         return {p[0].queryIdx: p[0].trainIdx for p in matcher.knnMatch(a, b, k=2)
-                if len(p) == 2 and p[0].distance < 0.70*p[1].distance}
+                if len(p) == 2 and p[0].distance < 0.78*p[1].distance}
     ba, ab = pairs(bd, ad), pairs(ad, bd)
     matches = [(b, a) for b, a in ba.items() if ab.get(a) == b]
-    report["matches"] = len(matches)
-    if len(matches) < 20:
-        report["reason"] = "Fewer than 20 mutual feature matches"
+    report.update(matches=len(matches), min_matches=MIN_FEATURE_MATCHES)
+    if len(matches) < MIN_FEATURE_MATCHES:
+        report["reason"] = f"Fewer than {MIN_FEATURE_MATCHES} mutual feature matches"
         return None
     b, a = np.asarray(matches).T
     matrix, mask = cv2.estimateAffinePartial2D(
@@ -191,29 +275,7 @@ def _register_features(target, source, report, *, walls):
         report["reason"] = "No consistent rigid alignment"
         return None
     scale = math.hypot(matrix[0, 0], matrix[1, 0])
-    good = mask.ravel().astype(bool)
-    report.update(inliers=int(good.sum()), inlier_fraction=float(good.mean()), scale=scale)
-    if not 0.97 <= scale <= 1.03 or good.sum() < 18 or good.mean() < 0.45:
-        report["reason"] = "Insufficient rigid-fit support or inconsistent scale"
-        return None
-    src, dst = bp[b[good]], ap[a[good]]
-    spread = np.linalg.eigvalsh(np.cov(src.T))
-    if spread[0] < 0.04 or np.linalg.norm(np.ptp(src, axis=0)) < 2.0:
-        report["reason"] = "Matched features are too clustered or too nearly collinear"
-        return None
-    pose = rigid_fit(src, dst)
-    residual = np.linalg.norm(transform(src, pose)-dst, axis=1)
-    report["median_error_m"] = float(np.median(residual))
-    if np.median(residual) > 0.08 or np.quantile(residual, 0.90) > 0.18:
-        report["reason"] = "Matched features disagree in position"
-        return None
-    quality = agreement(target, source, pose, report)
-    if quality is None:
-        report["reason"] = "Known-space overlap or wall agreement below threshold"
-        return None
-    report["reason"] = "Candidate passed geometric checks"
-    quality.update(inliers=int(good.sum()), matches=len(matches), median_error_m=float(np.median(residual)))
-    return pose, quality
+    return validate_fit(target, source, bp[b], ap[a], mask.ravel().astype(bool), scale, report)
 
 
 def wall_features(data: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

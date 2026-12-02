@@ -43,12 +43,12 @@ supervise the first run and confirm the displayed alignment before relying on it
 ## Install
 
 1. Stop the old cooperative or standalone launches on both Pis.
-2. Copy `cooperative_mapping_v6.zip` into `~/Downloads` on **both** Pis.
+2. Copy `cooperative_mapping_v7.zip` into `~/Downloads` on **both** Pis.
 3. On each Pi:
 
 ```bash
 cd ~/Documents/swarm-mono
-python3 -m zipfile -e ~/Downloads/cooperative_mapping_v6.zip src/
+python3 -m zipfile -e ~/Downloads/cooperative_mapping_v7.zip src/
 sudo apt install python3-opencv python3-scipy python3-numpy python3-yaml openssh-client
 python3 -m unittest discover -s src/cooperative_mapping -v
 ```
@@ -129,18 +129,19 @@ response on a supervised run.
 ## How much overlap?
 
 Automatic registration tries occupied wall contours as well as interior
-features. No starting poses are entered. It needs at least **12% of the sampled known cells in
-each map** to overlap, at least **800 sampled known cells** and **60 sampled
-overlapping occupied cells** in each direction, and at least **72%** of the
+features. No starting poses are entered. It needs at least **4% of the sampled known cells in
+each map** to overlap, at least **200 sampled known cells** and **20 sampled
+overlapping occupied cells** in each direction, and at least **60%** of the
 overlapping occupied samples within **0.18 m** of a wall in the other map.
-It also needs at least 20 mutual visual feature matches, 18 fit inliers
-(at least 45% of the matches), and features spread over at least 2 m
-with non-collinear geometry. Before acceptance, two distinct map pairs must
+It also needs at least 4 mutual visual feature matches, 3 fit inliers
+(at least 40% of the matches), and features spread over at least 0.8 m
+with non-collinear geometry. Fewer than 10 inliers must also be supported by
+shared walls in more than one direction. Before acceptance, two distinct map pairs must
 produce consistent transforms. The readout shows the latest candidate's checks;
 overlap percentages are unknown until the matcher finds a candidate transform.
 
 Practically, give both robots a view of the same room **and** its doorway or
-an asymmetric junction. A long straight hallway can exceed 12% overlap and
+an asymmetric junction. A long straight hallway can exceed 4% overlap and
 still have too little information to place the maps along the hallway.
 
 ## Diagnose
