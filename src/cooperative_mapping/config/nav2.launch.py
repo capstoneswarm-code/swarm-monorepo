@@ -146,6 +146,10 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("robot_radius", description="Measured footprint radius in meters"),
         DeclareLaunchArgument("explore", default_value="true",
                               description="Automatically send reachable frontier goals"),
-        DeclareLaunchArgument("hardware_config", description="Path to the robot's calibration"),
+        DeclareLaunchArgument(
+            "hardware_config",
+            default_value=str(FOLDER.parent.parent / "config/hardware.yaml"),
+            description="Path to the robot's calibration",
+        ),
     ]
     return LaunchDescription([*arguments, OpaqueFunction(function=bringup)])

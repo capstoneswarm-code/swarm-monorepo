@@ -2,12 +2,12 @@
 For swarm1:
 ```bash
 source /opt/ros/kilted/setup.bash && ROS_DOMAIN_ID=79
-bash src/cooperative_mapping/start.sh --radius 0.14 --hardware-config "$PWD/src/cooperative_mapping/hardware.yaml" --peer-ssh swarm2
+bash src/cooperative_mapping/start.sh --radius 0.14 --peer-ssh swarm2
 ```
 For swarm2:
 ```bash
 source /opt/ros/kilted/setup.bash && ROS_DOMAIN_ID=78
-bash src/cooperative_mapping/start.sh --radius 0.14 --hardware-config "$PWD/src/cooperative_mapping/hardware.yaml" --peer-ssh swarm1
+bash src/cooperative_mapping/start.sh --radius 0.14 --peer-ssh swarm1
 ```
 
 ### Visualization:

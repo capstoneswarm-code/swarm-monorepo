@@ -512,7 +512,7 @@ def patch_bridge(source: str, robot: str) -> str:
     """Preserve the per-robot pivot cap and settle briefly after a real pivot."""
     source = source.replace(
         'default=Path(__file__).with_name("hardware.yaml")',
-        f'default=Path(__file__).resolve().parents[2] / "config/local/{robot}/hardware.yaml"',
+        'default=Path(__file__).resolve().parents[2] / "config/hardware.yaml"',
         1,
     )
     if robot == 'swarm1':
