@@ -23,7 +23,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-from wall_escape import configure_escape_stop
+from navigation_clearance import configure_clearance
 
 FOLDER = Path(__file__).resolve().parent
 
@@ -37,16 +37,7 @@ os.environ["ROS_DOMAIN_ID"] = ROBOT_DOMAIN_ID
 
 def configured_params(defaults: Path, radius: float) -> dict:
     config = yaml.safe_load(defaults.read_text(encoding="utf-8"))
-    for name in ("local_costmap", "global_costmap"):
-        params = config[name][name]["ros__parameters"]
-        clearance = radius
-        params["robot_radius"] = clearance
-        if name == "global_costmap":
-            params["obstacle_layer"]["footprint_clearing_enabled"] = False
-        params["footprint_padding"] = 0.01
-        params["inflation_layer"]["inflation_radius"] = clearance + 0.10
-    config["collision_monitor"]["ros__parameters"]["StopZone"]["radius"] = radius + 0.07
-    configure_escape_stop(config, radius)
+    configure_clearance(config, radius)
     return config
 
 
@@ -120,6 +111,29 @@ def bringup(context: LaunchContext) -> list:
                   parameters=[str(params)], remappings=remaps, output="screen")
              for package, executable, name, remaps in specs]
 
+    lifecycle = Node(package="nav2_lifecycle_manager", executable="lifecycle_manager",
+                     name="lifecycle_manager_nav", output="screen", parameters=[{
+                         "use_sim_time": False, "autostart": True,
+                         "node_names": [name for _, _, name, _ in specs],
+                     }])
+    startup = FOLDER.parent.parent / "startup_ready.py"
+    odom_gate = ExecuteProcess(
+        cmd=[sys.executable, "-u", str(startup), "odom"], name="wait_for_odom", output="screen",
+    )
+    map_gate = ExecuteProcess(
+        cmd=[sys.executable, "-u", str(startup), "map"], name="wait_for_map", output="screen",
+    )
+
+    def after_ready(gate: ExecuteProcess, phase: str, actions: list) -> RegisterEventHandler:
+        def next_stage(event, launch_context: LaunchContext) -> list:
+            if launch_context.is_shutdown:
+                return []
+            if event.returncode != 0:
+                return [EmitEvent(event=Shutdown(reason=f"Cooperative {phase} startup failed"))]
+            return actions
+
+        return RegisterEventHandler(OnProcessExit(target_action=gate, on_exit=next_stage))
+
     return [
         RegisterEventHandler(OnProcessExit(
             target_action=bridge,
@@ -129,15 +143,12 @@ def bringup(context: LaunchContext) -> list:
             target_action=explorer,
             on_exit=[EmitEvent(event=Shutdown(reason="Frontier explorer exited"))],
         )),
+        after_ready(odom_gate, "odometry", [
+            IncludeLaunchDescription(PythonLaunchDescriptionSource(str(mapping))), map_gate,
+        ]),
+        after_ready(map_gate, "mapping", [*nodes, lifecycle, explorer]),
         bridge,
-        IncludeLaunchDescription(PythonLaunchDescriptionSource(str(mapping))),
-        *nodes,
-        Node(package="nav2_lifecycle_manager", executable="lifecycle_manager",
-             name="lifecycle_manager_nav", output="screen", parameters=[{
-                 "use_sim_time": False, "autostart": True,
-                 "node_names": [name for _, _, name, _ in specs],
-             }]),
-        explorer,
+        odom_gate,
     ]
 
 

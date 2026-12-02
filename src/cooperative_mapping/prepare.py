@@ -135,6 +135,12 @@ self.recovery_scan_sub = self.create_subscription(
                         and isinstance(call.args[2], ast.Attribute) and call.args[2].attr == 'on_map'):
                     call.args[1] = ast.Constant('/swarm/merged_map')
                     self.counts['map'] += 1
+        elif node.name == 'candidates':
+            # Only normal frontier destinations use the extra planning radius.
+            for call in ast.walk(node):
+                if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                        and call.func.id == 'approach_mask'):
+                    call.args[2] = ast.parse('args.radius + NAVIGATION_MARGIN_M', mode='eval').body
         elif node.name == 'step':
             node.body[0:0] = statements('''
 self.cooperation.before_step(self)
@@ -337,7 +343,10 @@ def patch_explorer(source):
             and isinstance(tree.body[i].value, ast.Constant) and isinstance(tree.body[i].value.value, str)
             or isinstance(tree.body[i], ast.ImportFrom) and tree.body[i].module == '__future__'):
         i += 1
-    tree.body[i:i] = statements('from cooperative_hooks import Cooperation\nfrom retry_selection import retry_penalty\nfrom route_priority import crossing_cost')
+    tree.body[i:i] = statements(
+        'from cooperative_hooks import Cooperation\n'
+        'from navigation_clearance import NAVIGATION_MARGIN_M\n'
+        'from retry_selection import retry_penalty\nfrom route_priority import crossing_cost')
     ast.fix_missing_locations(tree)
     result = ast.unparse(tree)+'\n'
     compile(result, '<cooperative explorer>', 'exec')

@@ -56,6 +56,8 @@ def main() -> None:
     env = os.environ.copy()
     env.update(ROS_DOMAIN_ID='79' if args.robot == 'swarm1' else '78',
                SWARM_ROBOT_ID=args.robot, SWARM_RUN_ID=str(uuid4()), PYTHONUNBUFFERED='1')
+    # Participant startup must not depend on stale Fast DDS shared-memory ports.
+    env.setdefault('FASTDDS_BUILTIN_TRANSPORTS', 'UDPv4')
     env['PYTHONPATH'] = os.pathsep.join((str(home), str(folder), env.get('PYTHONPATH', '')))
     children = []
     shutting_down = False

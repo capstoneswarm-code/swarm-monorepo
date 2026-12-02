@@ -26,6 +26,7 @@ from distributed import ScanMatcher, compose, consensus, worthwhile_refinement
 from diagnostics import Diagnostics
 from inspection import Inspector, pose_state
 from map_archive import SharedArchive
+from navigation_clearance import PHYSICAL_FOOTPRINT_TOPIC, body_polygon
 from route_priority import remaining_route
 
 PROTOCOL = 2
@@ -76,6 +77,7 @@ class PeerNode(Node):
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         sensor = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.map_pub = self.create_publisher(OccupancyGrid, "/swarm/merged_map", qos)
+        self.setup_body_footprint()
         self.peer_pub = self.create_publisher(String, "/swarm/peer", qos)
         self.status_pub = self.create_publisher(String, "/swarm/status", qos)
         self.create_subscription(OccupancyGrid, "/map", self.on_map, sensor)
@@ -97,6 +99,20 @@ class PeerNode(Node):
             self.registration_loop, self.archive_loop)]
         for thread in self.threads:
             thread.start()
+
+    def setup_body_footprint(self) -> None:
+        from geometry_msgs.msg import Point32, PolygonStamped
+
+        publisher = self.create_publisher(PolygonStamped, PHYSICAL_FOOTPRINT_TOPIC, 1)
+        message = PolygonStamped()
+        message.header.frame_id = "base_link"
+        message.polygon.points = [Point32(x=x, y=y) for x, y in body_polygon(self.radius)]
+
+        def publish() -> None:
+            message.header.stamp = self.get_clock().now().to_msg()
+            publisher.publish(message)
+
+        self.create_timer(0.10, publish)
 
     def handler(self) -> type:
         node = self

@@ -1,12 +1,16 @@
 """Regression checks for repeated collision recovery and transient IMU startup."""
 import errno
 import json
+import math
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
+import yaml
 
 from hardware_startup import open_imu
+from navigation_clearance import PHYSICAL_FOOTPRINT_TOPIC, body_polygon, configure_clearance
 from retry_selection import ApproachHistory, open_area_goal, retry_penalty
 from wall_escape import SHORT_RETREAT_M, VERY_SHORT_RETREAT_M, WallEscape, configure_escape_stop
 
@@ -39,6 +43,32 @@ class RetryTests(unittest.TestCase):
         grid[:, :26] = 0
         grid[30, 32] = 100  # intersects the hard footprint at the start
         self.assertIsNone(WallEscape().choose(grid, geometry, (0., 0., 0.), 0.14))
+
+    def test_navigation_buffer_does_not_prevent_a_checked_escape(self):
+        model = Path(__file__).with_name('config') / 'nav2_params_swarm1.yaml'
+        config = yaml.safe_load(model.read_text(encoding='utf-8'))
+        configure_clearance(config, 0.14)
+        for name in ('local_costmap', 'global_costmap'):
+            costmap = config[name][name]['ros__parameters']
+            self.assertAlmostEqual(costmap['robot_radius'] + costmap['footprint_padding'], 0.24)
+            self.assertFalse(costmap['obstacle_layer']['footprint_clearing_enabled'])
+        behavior = config['behavior_server']['ros__parameters']
+        self.assertEqual(behavior['local_footprint_topic'], PHYSICAL_FOOTPRINT_TOPIC)
+        self.assertEqual(behavior['global_footprint_topic'], PHYSICAL_FOOTPRINT_TOPIC)
+        vertices = body_polygon(0.14)
+        # The center of each polygon edge is at the measured radius.
+        for (x, y), (a, b) in zip(vertices, vertices[1:] + vertices[:1]):
+            self.assertAlmostEqual(math.hypot(x+a, y+b)/2, 0.14)
+
+        grid = np.zeros((60, 60), dtype=np.int8)
+        grid[:, 33] = 100  # Wall starts 15 cm ahead in the raster; live return is 19 cm away.
+        geometry, pose = (0.05, -1.5, -1.5, 0.), (0., 0., 0.)
+        scan = np.array([(0.19, 0.), (-0.42, 0.)])
+        escape = WallEscape().choose(grid, geometry, pose, 0.14, scan=scan)
+        self.assertEqual(escape[1:], (-1, VERY_SHORT_RETREAT_M))
+        self.assertIsNone(WallEscape().choose(grid, geometry, pose, 0.24, scan=scan))
+        scan[0, 0] = 0.15  # The live body stop still prevents an unsafe escape.
+        self.assertIsNone(WallEscape().choose(grid, geometry, pose, 0.14, scan=scan))
 
     def test_live_chair_missing_from_map_allows_only_a_clear_retreat(self):
         grid = np.zeros((60, 60), dtype=np.int8)

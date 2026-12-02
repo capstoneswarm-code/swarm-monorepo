@@ -128,7 +128,9 @@ class WallEscape:
             return min(edge, float(nearest.min(initial=math.inf)))
 
         start_clearance = clearance(u, v)
-        floor = radius+_HARD_PADDING
+        # Escape crosses the planning buffer, but never the physical body.
+        # scan_escape_clear and the live monitor still enforce stopping margins.
+        floor = radius
         if start_clearance < floor:
             self.rejection = f'map clearance at robot {start_clearance:.2f} m; need {floor:.2f} m'
             return None
