@@ -269,18 +269,12 @@ async function render(data) {
         .map(([kind,v])=>kind+" R "+v.radius.toFixed(3)+" m");
       const notes = [debug.status, ...footprints];
       const mapCheck = debug.navigation_map;
-      if (mapCheck && (mapCheck.peer_candidates || mapCheck.shared_cell >= 65)) {
-        notes.push(`Map at robot: local ${mapCheck.local_cell}, shared ${mapCheck.shared_cell}, Nav2 static input ${mapCheck.navigation_cell}`);
-        if (mapCheck.peer_candidates) {
-          notes.push(`Peer-only cells near body: ${mapCheck.peer_cleared}/${mapCheck.peer_candidates} cleared by local evidence`);
-        }
-      }
-      if (mapCheck?.home_candidates) {
-        notes.push(`Home map: ${mapCheck.home_cleared}/${mapCheck.home_candidates} peer-only cells cleared by live scans`);
+      if (mapCheck?.home_radius) {
+        notes.push(`Home clearance: R ${mapCheck.home_radius.toFixed(3)} m · ${mapCheck.home_cleared} cells cleared for static navigation`);
       }
       if (enabled("frontiers") && counts) notes.push(counts.eligible.count+" eligible, "+counts.filtered.count+" reserved/filtered, "+counts.unreachable.count+" unreachable");
       if (debug.collision?.zone && debug.collision.action !== 0) notes.push("Collision Monitor: "+debug.collision.zone);
-      if (debug.mapping_peer_returns) notes.push(`Mapping filter: ${debug.mapping_peer_returns} peer returns`);
+      if (debug.mapping_peer_returns) notes.push(`Mapping filter: ${debug.mapping_peer_returns} returns inside peer clearance`);
       const body = debug.body_scan;
       if (body) {
         notes.push(`BodyStop scan: ${body.inside} returns inside ${body.radius_m.toFixed(3)} m`);

@@ -18,8 +18,8 @@ import numpy as np
 from scipy import ndimage as ndi
 
 from core import Grid, agreement, inverse, merge, must_yield, register, separation_mask, transform, validate_fit, wall_features
-from map_clearance import observed_free_cells, peer_only_body_cells, scan_corroborates_clearance
-from peer_scan import peer_returns
+from map_clearance import home_clear_cells
+from peer_scan import peer_position_at, peer_returns
 from prepare import patch_explorer, prepare
 
 
@@ -64,45 +64,33 @@ class CoreTests(unittest.TestCase):
         np.testing.assert_array_equal(conservative.data, [[100, 100, 100, 100, 100]])
         np.testing.assert_array_equal(Grid.unpack(votes.packet()).data, votes.data)
 
-    def test_home_rays_require_visibility_through_the_full_cell(self):
-        cell = np.array([[[0.975, -0.025], [0.975, 0.025], [1.025, -0.025], [1.025, 0.025]]])
-        ranges = np.full(360, 2.0)
-        check = lambda scan: observed_free_cells(cell, scan, -math.pi, math.tau/360, 0.10, 12.)[0]
-        self.assertTrue(check(ranges))
-        ranges[180] = 0.98
-        self.assertFalse(check(ranges))
-        ranges[180] = np.inf
-        self.assertFalse(check(ranges))
+    def test_home_clearance_only_selects_cells_in_the_start_disk(self):
+        data = np.zeros((30, 30), dtype=np.int8)
+        data[10, 10] = 100
+        data[10, 14] = -1
+        data[10, 15] = 100
+        data[14, 14] = 100
+        grid = Grid(data, 0.05, -0.5, -0.5)
+        cells = home_clear_cells(grid, (0.025, 0.025), 0.24)
+        self.assertEqual(set(map(tuple, cells)), {(10, 10), (10, 14)})
+        self.assertEqual(grid.data[10, 10], 100)
 
-    def test_mapping_filters_peer_surface_but_keeps_wall_and_nearer_obstacle(self):
-        # Across five bearings through the silhouette, two neighboring
-        # returns come from separate real obstacles.
-        ranges = np.array([0.88, 0.89, 0.89, 0.50, 1.50, 0.89, 0.88])
-        hits = peer_returns(ranges, -0.06, 0.02, 0.10, 12., (1., 0.), 0.14)
-        self.assertEqual(np.flatnonzero(hits).tolist(), [0, 1, 2, 5, 6])
-        self.assertFalse(peer_returns(ranges, -0.06, 0.02, 0.10, 12., (1., 1.), 0.14).any())
+    def test_mapping_filters_even_single_returns_in_peer_clearance(self):
+        peer = (1., 0.)
+        ranges = np.array([0.72, 1.18, 1.28, np.inf])
+        hits = peer_returns(ranges, -0.03, 0.02, 0.10, 12., peer, 0.24)
+        self.assertEqual(np.flatnonzero(hits).tolist(), [1])
+        # A very close peer is still handled without dropping a farther wall.
+        nearby = peer_returns(np.array([.11, .75]), 0., .01, .10, 12., (.3, 0.), .24)
+        self.assertEqual(np.flatnonzero(nearby).tolist(), [0])
 
-    def test_clearance_does_not_erase_local_or_unobserved_obstacles(self):
-        local = np.zeros((20, 20), dtype=np.int8)
-        local[10, 11], local[11, 10] = 100, -1
-        shared = local.copy()
-        shared[10, 9] = shared[10, 10] = shared[11, 10] = shared[10, 16] = 100
-        geometry = (0.05, -0.5, -0.5)
-        cells = peer_only_body_cells(Grid(shared, *geometry), Grid(local, *geometry),
-                                     (0.025, 0.025, 0.0), 0.14)
-        self.assertEqual(set(map(tuple, cells)), {(10, 9), (10, 10)})
-        self.assertEqual(shared[10, 10], 100)
-
-    def test_scan_clearance_rejects_a_close_hit_or_blind_sector(self):
-        clear = np.full(360, 0.62)
-        check = lambda r: scan_corroborates_clearance(r, math.tau/360, 0.1, 12.0, 0.26)
-        self.assertTrue(check(clear))
-        blind = clear.copy()
-        blind[80:100] = np.inf
-        self.assertFalse(check(blind))
-        blocked = clear.copy()
-        blocked[90] = 0.15
-        self.assertFalse(check(blocked))
+    def test_moving_peer_pose_uses_scan_time_and_rejects_stale_or_jumped_positions(self):
+        previous = (10.0, (1.0, 0.0))
+        latest = (10.2, (1.1, 0.0))
+        np.testing.assert_allclose(peer_position_at(previous, latest, 10.1), (1.05, 0.0))
+        np.testing.assert_allclose(peer_position_at(previous, latest, 10.3), (1.15, 0.0))
+        self.assertIsNone(peer_position_at(previous, latest, 10.5))
+        self.assertIsNone(peer_position_at(previous, (10.2, (2., 0.)), 10.1))
 
     def test_frame_roundtrip(self):
         pose = (3.2, -1.4, 1.2)
