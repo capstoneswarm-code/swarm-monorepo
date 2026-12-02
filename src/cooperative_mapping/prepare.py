@@ -11,7 +11,9 @@ from wall_escape import RETREAT_SPEED, SHORT_RETREAT_M
 
 
 ROLLING_VELOCITY_M_S = 0.14
-PIVOT_LIMIT_RAD_S = 2.4
+SWARM1_PIVOT_LIMIT_RAD_S = 2.4
+YAW_BRAKING_RAD_S2 = 3.0
+PIVOT_SETTLE_S = 0.20
 REPLAN_MAX_AGE_S = 6.0
 
 
@@ -459,19 +461,20 @@ def steer_profile(config: dict, robot: str) -> None:
     """Prefer rolling arcs and avoid repeatedly asking for sub-deadband speed."""
     server = config['controller_server']['ros__parameters']
     smoother = config['velocity_smoother']['ros__parameters']
-    smoother['max_velocity'][2] = PIVOT_LIMIT_RAD_S
-    smoother['min_velocity'][2] = -PIVOT_LIMIT_RAD_S
     smoother['min_velocity'][0] = -RETREAT_SPEED
+    if 'max_decel' in smoother:
+        # Drop residual yaw command faster as the controller exits a pivot.
+        smoother['max_decel'][2] = min(smoother['max_decel'][2], -YAW_BRAKING_RAD_S2)
+    if robot == 'swarm1':
+        smoother['max_velocity'][2] = SWARM1_PIVOT_LIMIT_RAD_S
+        smoother['min_velocity'][2] = -SWARM1_PIVOT_LIMIT_RAD_S
     for name in ('FollowPath', 'HomeFollowPath'):
         profile = server[name]
-        profile['rotate_to_heading_angular_vel'] = PIVOT_LIMIT_RAD_S
         profile['rotate_to_heading_min_angle'] = max(profile.get('rotate_to_heading_min_angle', 0.2), 0.65)
-        # RPP limits a pivot relative to measured yaw rate. At 10 Hz a
-        # 10 rad/s² controller limit only requests 1 rad/s from rest.
-        # Leave the actual velocity smoother acceleration/deceleration limits intact.
-        profile['max_angular_accel'] = max(profile.get('max_angular_accel', 10.0),
-                                           PIVOT_LIMIT_RAD_S*server['controller_frequency'])
+        # RPP also uses max_angular_accel to decide when to brake a pivot.
+        # Keep the source profile's value so it starts braking earlier than v17.
         if robot == 'swarm1':
+            profile['rotate_to_heading_angular_vel'] = SWARM1_PIVOT_LIMIT_RAD_S
             profile['lookahead_dist'] = min(profile['lookahead_dist'], 0.9)
         floor = min(ROLLING_VELOCITY_M_S, profile['desired_linear_vel'])
         for key in ('min_approach_linear_velocity', 'regulated_linear_scaling_min_speed'):
@@ -507,13 +510,14 @@ def reduce_mapping_load(launch: str) -> str:
 
 
 def patch_bridge(source: str, robot: str) -> str:
-    """Allow a larger pivot command and omit the optional post-turn pause."""
-    anchor = 'abs(angular) / 2.0'
-    if source.count(anchor) != 1:
-        raise ValueError(f'Unexpected {robot} bridge angular limit; inspect robot_demo.py')
-    source = source.replace(anchor,
-                            f'abs(angular) / ({PIVOT_LIMIT_RAD_S} if abs(linear) <= 0.02 else 2.0)', 1)
-    source = source.replace('    TURN_PAUSE_S = 0.35\n', '    TURN_PAUSE_S = 0.0\n', 1)
+    """Preserve the per-robot pivot cap and settle briefly after a real pivot."""
+    if robot == 'swarm1':
+        anchor = 'abs(angular) / 2.0'
+        if source.count(anchor) != 1:
+            raise ValueError(f'Unexpected {robot} bridge angular limit; inspect robot_demo.py')
+        source = source.replace(anchor,
+                                f'abs(angular) / ({SWARM1_PIVOT_LIMIT_RAD_S} if abs(linear) <= 0.02 else 2.0)', 1)
+    source = source.replace('    TURN_PAUSE_S = 0.35\n', f'    TURN_PAUSE_S = {PIVOT_SETTLE_S:.2f}\n', 1)
     probes = (
         ('            if nav2:\n                self.nav_velocity = NavVelocity',
          '            if nav2:\n                from geometry_msgs.msg import Vector3Stamped\n                self.wheel_target_pub = self.create_publisher(Vector3Stamped, "wheel_targets", 1)\n                self.wheel_target_next = 0.0\n                self.nav_velocity = NavVelocity'),
