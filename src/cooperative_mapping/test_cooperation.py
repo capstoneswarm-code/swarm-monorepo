@@ -554,6 +554,93 @@ class ReservationLifecycleTests(unittest.TestCase):
             self.assertEqual(self.coop.wall_recovery_status, '')
             self.assertIsNone(self.coop.wall_stop_at)
 
+    def test_controller_rejection_at_start_checks_live_scan_before_other_goals(self):
+        pose = types.SimpleNamespace(transform=types.SimpleNamespace(
+            translation=types.SimpleNamespace(x=0., y=0.)))
+        explorer = types.SimpleNamespace(
+            cost_revision=1, grid=np.zeros((60, 60), dtype=np.int8),
+            geometry=(0.05, -1.5, -1.5, 0.0))
+        self.coop.kind, self.coop.goal = 'explore', (1., 0., 0.)
+        self.coop.navigation_start = (0., 0.)
+        self.coop.observe_result(explorer, False, 106, pose)
+        self.coop.release()
+        with patch.object(self.hooks.time, 'monotonic', return_value=10.0):
+            args = explorer, (0., 0., 0.), 0.14, 0
+            self.assertIsNone(self.coop.choose_wall_escape(*args))
+            self.assertIn('Nav2 rejected motion', self.coop.wall_recovery_status)
+            self.coop.observe_wall_scan(np.array([(0.19, 0.), (-0.42, 0.)]), 9.96, 0.14)
+            _, direction, distance = self.coop.choose_wall_escape(*args)
+            self.assertEqual((direction, distance), (-1, 0.15))
+
+    def test_clear_scan_after_early_rejection_preserves_history_and_next_route(self):
+        pose = types.SimpleNamespace(transform=types.SimpleNamespace(
+            translation=types.SimpleNamespace(x=0., y=0.)))
+        explorer = types.SimpleNamespace(
+            cost_revision=1, grid=np.zeros((60, 60), dtype=np.int8),
+            geometry=(0.05, -1.5, -1.5, 0.0))
+        self.coop.kind, self.coop.goal = 'explore', (1., 0., 0.)
+        self.coop.navigation_start = (0., 0.)
+        self.coop.observe_result(explorer, False, 106, pose)
+        self.coop.release()
+        with patch.object(self.hooks.time, 'monotonic', return_value=10.0):
+            self.coop.observe_wall_scan(np.array([(0.80, 0.)]), 9.70, 0.14)
+            self.coop.observe_wall_scan(np.array([(0.80, 0.)]), 9.95, 0.14)
+            self.assertIsNone(self.coop.choose_wall_escape(explorer, (0., 0., 0.), 0.14, 0))
+            self.assertEqual(self.coop.wall_recovery_status, '')
+            self.assertEqual(self.coop.approaches.collision_count, 1)
+
+    def test_failed_repositions_do_not_cycle_at_the_same_start(self):
+        position = types.SimpleNamespace(x=0., y=0.)
+        pose = types.SimpleNamespace(transform=types.SimpleNamespace(translation=position))
+        explorer = types.SimpleNamespace(
+            cost_revision=1, grid=np.zeros((120, 120), dtype=np.int8),
+            cost_geometry=(0.05, -3., -3., 0.), geometry=(0.05, -3., -3., 0.))
+        self.coop.approaches.failed((0., 0.), (2., 0.), 1, collision=True)
+        targets = []
+        for revision in range(2, 40):
+            explorer.cost_revision = revision
+            target = self.coop.choose_open_area(
+                explorer, (0., 0.), 0.14, None, lambda mask, *_: mask)
+            if target is None:
+                break
+            self.assertTrue(all(math.dist(target[:2], prior) >= 0.5 for prior in targets))
+            targets.append(target[:2])
+            self.coop.goal, self.coop.kind = target, 'explore'
+            self.coop.observe_result(explorer, False, 106, pose)
+            self.coop.release()
+        else:
+            self.fail('Reposition targets kept cycling')
+        self.assertGreater(len(targets), 4)
+        self.assertEqual(self.coop.approaches.reposition_sites, targets)
+        self.assertEqual(self.coop.approaches.at(0.5, 0.), ())
+        self.assertEqual(self.coop.approaches.reposition_sites, [])
+
+    def test_stationary_reposition_failure_can_take_a_verified_step_then_resume(self):
+        position = types.SimpleNamespace(x=0., y=0.)
+        pose = types.SimpleNamespace(transform=types.SimpleNamespace(translation=position))
+        explorer = types.SimpleNamespace(
+            cost_revision=1, grid=np.zeros((60, 60), dtype=np.int8),
+            geometry=(0.05, -1.5, -1.5, 0.0))
+        self.coop.kind, self.coop.goal = 'explore', (0.8, 0., 0.)
+        self.coop.reposition_start = (0., 0.)
+        self.coop.observe_result(explorer, False, 106, pose)
+        self.coop.release()
+        scan = np.array([(0.65, 0.), (-0.29, 0.)])
+        with patch.object(self.hooks.time, 'monotonic', return_value=10.0):
+            self.coop.observe_wall_scan(scan, 9.70, 0.14)
+            self.coop.observe_wall_scan(scan, 9.95, 0.14)
+            goal, direction, _ = self.coop.choose_wall_escape(explorer, (0., 0., 0.), 0.14, 0)
+            self.assertEqual(direction, 1)
+            self.coop.kind = 'escape'
+            position.x = goal[0]
+            self.coop.observe_result(explorer, True, 0, pose)
+            self.coop.release()
+        with patch.object(self.hooks.time, 'monotonic', return_value=12.0):
+            self.coop.observe_wall_scan(np.array([(0.50, 0.)]), 11.70, 0.14)
+            self.coop.observe_wall_scan(np.array([(0.50, 0.)]), 11.95, 0.14)
+            self.assertIsNone(self.coop.choose_wall_escape(explorer, goal, 0.14, 0))
+            self.assertIsNone(self.coop.wall_stop_at)
+
     def test_home_goal_does_not_yield_as_frontier(self):
         self.receive()
         self.coop.goal, self.coop.kind = [1, 0, 0], 'home'

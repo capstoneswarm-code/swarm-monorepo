@@ -56,7 +56,8 @@ def try_local_reposition(self, now, pos, reachable):
         return False
     goal = self.cooperation.choose_open_area(self, robot, args.radius, reachable, connected_candidates)
     if goal is None:
-        self.note("No safe route to a nearby reposition target; holding")
+        tried = len(self.cooperation.approaches.reposition_sites)
+        self.note(f"No untried nearby reposition route ({tried} attempted); holding")
         return True
     return self.begin_cooperative_reposition(now, goal, "Repositioning after repeated navigation failures")
 
@@ -267,7 +268,8 @@ if not peer_blocked and self.cooperation.approaches.needs_reposition(self.goal, 
     self.goal = self.cooperation.choose_open_area(
         self, (pos.x, pos.y), args.radius, reachable, connected_candidates)
     if self.goal is None:
-        self.note("No safe nearby reposition target on this costmap")
+        tried = len(self.cooperation.approaches.reposition_sites)
+        self.note(f"No untried nearby reposition route ({tried} attempted); holding")
         return
     self.get_logger().info(f"Repositioning in open space at ({self.goal[0]:.2f}, {self.goal[1]:.2f}) m")
 ''') if self.use_retry_sites else []

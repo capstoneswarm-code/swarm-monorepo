@@ -23,6 +23,9 @@ from wall_escape import SHORT_RETREAT_M, WallEscape, closest_return, outer_stop_
 POSE_LOOKUP_GAP_S = 0.35
 WALL_SCAN_MAX_AGE_S = 0.40
 PEER_ROUTE_CANCELED = 'Peer blocks the current route; checking for a pull-aside'
+MONITOR_STOP = 'Collision Monitor stopped motion'
+CONTROLLER_STOP = 'Nav2 rejected motion before progress (106)'
+REPOSITION_STOP = 'Nav2 rejected repositioning before progress (106)'
 
 
 class Cooperation:
@@ -47,6 +50,7 @@ class Cooperation:
         self.wall = WallEscape()
         self.wall_move = None
         self.wall_stop_at = None
+        self.wall_stop_reason = ''
         self.wall_scan = None
         self.wall_clear_since = None
         self.wall_recovery_status = ''
@@ -251,8 +255,9 @@ class Cooperation:
             return self.filter(connected, geometry)[0]
 
         blocked_direction = self.approaches.last_blocked_goal or explorer.goal
+        self.approaches.at(*robot)
         goal = open_area_goal(explorer.grid, explorer.geometry, robot, radius, blocked_direction,
-                              tuple(self.reposition_visited), allowed)
+                              tuple(self.approaches.reposition_sites), allowed)
         if goal is not None:
             self.reposition_start = robot
         return goal
@@ -268,10 +273,11 @@ class Cooperation:
         elif self.wall_clear_since is None:
             self.wall_clear_since = received
 
-    def clear_wall_stop(self) -> None:
+    def clear_wall_stop(self, *, keep_attempts: bool = False) -> None:
         self.wall_stop_at = self.wall_scan = self.wall_clear_since = None
-        self.wall_recovery_status = ''
-        self.wall = WallEscape()
+        self.wall_stop_reason = self.wall_recovery_status = ''
+        if not keep_attempts:
+            self.wall = WallEscape()
 
     def choose_wall_escape(self, explorer, pose: tuple, radius: float, start_cost: int | None):
         self.wall_recovery_status = ''
@@ -279,13 +285,19 @@ class Cooperation:
         if self.wall_stop_at is not None and math.dist(self.wall_stop_at, pose[:2]) >= 0.40:
             self.clear_wall_stop()
         scan = None
+        clear = False
         if self.wall_stop_at is not None:
-            self.wall_recovery_status = 'Collision Monitor stopped motion; waiting for a fresh local scan'
+            reason = self.wall_stop_reason
+            self.wall_recovery_status = f'{reason}; waiting for a fresh local scan'
             if self.wall_scan is None or time.monotonic()-self.wall_scan[0] >= WALL_SCAN_MAX_AGE_S:
                 return None
             received, scan = self.wall_scan
             if self.wall_clear_since is not None:
-                if received-self.wall_clear_since >= 0.20:
+                clear = received-self.wall_clear_since >= 0.20
+                if not clear:
+                    self.wall_recovery_status = f'{reason}; confirming clearance'
+                    return None
+                if reason == MONITOR_STOP:
                     blocked_goal = self.approaches.last_blocked_goal
                     self.clear_wall_stop()
                     self.approaches.reset()
@@ -293,9 +305,12 @@ class Cooperation:
                         self.approaches.anchor = pose[:2]
                         self.approaches.sites.append(blocked_goal)
                     return None
-                self.wall_recovery_status = 'Collision Monitor stopped motion; confirming clearance'
-                return None
-            self.wall_recovery_status = 'Collision Monitor stopped motion; no verified straight escape'
+                if reason == CONTROLLER_STOP:
+                    # The immediate footprint is clear. Let Nav2 try a different
+                    # path before considering a straight reposition.
+                    self.clear_wall_stop(keep_attempts=True)
+                    return None
+            self.wall_recovery_status = f'{reason}; no verified straight escape'
         if (start_cost != 253 and self.wall_stop_at is None
                 and not self.approaches.collision_count and not self.approaches.planner_failure_count):
             return None
@@ -306,6 +321,10 @@ class Cooperation:
             self.reposition_start = pose[:2]
         elif scan is not None:
             self.wall_recovery_status += f': {self.wall.rejection}; {closest_return(scan)}'
+            if clear:
+                # An ordinary shorter path may still work even when neither
+                # straight direction is suitable. Keep the attempted moves.
+                self.clear_wall_stop(keep_attempts=True)
         return move
 
     @staticmethod
@@ -331,8 +350,9 @@ class Cooperation:
             peer = self.active_peer()
             if peer and peer.get('pose'):
                 self.route_block.remember(robot, peer['pose'], self.goal)
-        if cancel_reason == 'repeated Collision Monitor stops' and self.wall_stop_at is None:
+        if cancel_reason == 'repeated Collision Monitor stops' and self.wall_stop_reason != MONITOR_STOP:
             self.wall_stop_at = robot or self.navigation_start
+            self.wall_stop_reason = MONITOR_STOP
             self.wall_scan = self.wall_clear_since = None
         if self.kind == 'escape' and self.wall_move is not None:
             origin, direction, distance = self.wall_move
@@ -349,6 +369,8 @@ class Cooperation:
                     # After a retreat, recheck around the new pose before
                     # dispatching ordinary navigation, including on partial motion.
                     self.wall_stop_at = robot
+                    if self.wall_stop_reason == REPOSITION_STOP:
+                        self.wall_stop_reason = CONTROLLER_STOP
                     self.wall_scan = self.wall_clear_since = None
             elif code not in (102, 202, 9002) and cancel_reason != 'Holding still for the peer pull-aside':
                 self.wall.record(origin, direction, distance)
@@ -359,6 +381,11 @@ class Cooperation:
         start = self.reposition_start or self.navigation_start
         progress = start is not None and robot is not None and math.dist(start, robot) >= 0.12
         self.no_motion_success = reached and start is not None and robot is not None and not progress
+        if (not reached and code == 106 and start is not None and robot is not None
+                and not progress and self.kind != 'yield' and self.wall_stop_reason != MONITOR_STOP):
+            self.wall_stop_at = robot
+            self.wall_stop_reason = REPOSITION_STOP if self.reposition_start is not None else CONTROLLER_STOP
+            self.wall_scan = self.wall_clear_since = None
         if self.yield_start is not None and robot is not None and code not in (102, 202, 9002):
             origin, other = self.yield_start
             if math.dist(robot, other) < math.dist(origin[:2], other)+0.12:
@@ -367,8 +394,12 @@ class Cooperation:
             else:
                 self.failed_yield = None
         if self.reposition_start is not None:
-            if self.goal is not None and (reached or code in (105, 106, 208)):
-                self.reposition_visited.extend((self.reposition_start, tuple(self.goal[:2])))
+            if self.goal is not None and (self.no_motion_success or code in (105, 106, 208)):
+                target = tuple(self.goal[:2])
+                if self.kind == 'yield':
+                    self.reposition_visited.extend((self.reposition_start, target))
+                else:
+                    self.approaches.reposition_failed(self.reposition_start, target)
             if reached and progress:
                 self.approaches.reset()
             return
