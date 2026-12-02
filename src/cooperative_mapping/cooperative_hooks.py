@@ -14,6 +14,7 @@ from std_msgs.msg import String
 from core import SEPARATION, must_yield, separation_mask
 from motion_policy import PEER_BLOCKED, PEER_PIVOT_MARGIN, PEER_RETREAT_MARGIN, PEER_TRAVEL_MARGIN
 from retry_selection import ApproachHistory, open_area_goal, straight_retreat
+from wall_escape import WallEscape
 
 
 POSE_LOOKUP_GAP_S = 0.35
@@ -36,6 +37,9 @@ class Cooperation:
         self.yielding = False
         self.yield_direction = 0
         self.yield_start = self.failed_yield = None
+        self.wall = WallEscape()
+        self.wall_move = None
+        self.wall_stop_at = None
         self.peer_blocked_since: float | None = None
         self.navigation_start = None
         self.no_motion_success = False
@@ -91,7 +95,8 @@ class Cooperation:
     def send_goal(self, client, request, explorer, **kwargs):
         p, q = request.pose.pose.position, request.pose.pose.orientation
         self.goal = [p.x, p.y, math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))]
-        self.kind = ('home' if getattr(explorer, 'returning_home', False)
+        self.kind = ('escape' if self.wall_move is not None
+                     else 'home' if getattr(explorer, 'returning_home', False)
                      else 'yield' if self.yielding else 'explore')
         self.navigation_start = self.position(getattr(explorer, 'live_pose', lambda: None)())
         self.no_motion_success = False
@@ -136,6 +141,7 @@ class Cooperation:
         self.yielding = False
         self.yield_direction = 0
         self.yield_start = None
+        self.wall_move = None
         self.reposition_start = None
         self.pending = None
         self.local_pose_missing_since = None
@@ -221,6 +227,20 @@ class Cooperation:
             self.reposition_start = robot
         return goal
 
+    def choose_wall_escape(self, explorer, pose: tuple, radius: float, start_cost: int | None):
+        self.approaches.at(*pose[:2])
+        if self.wall_stop_at is not None and math.dist(self.wall_stop_at, pose[:2]) >= 0.40:
+            self.wall_stop_at = None
+        if (start_cost != 253 and self.wall_stop_at is None
+                and not self.approaches.collision_count and not self.approaches.planner_failure_count):
+            return None
+        move = self.wall.choose(explorer.grid, explorer.geometry, pose, radius)
+        if move is not None:
+            goal, direction, distance = move
+            self.wall_move = pose, direction, distance
+            self.reposition_start = pose[:2]
+        return move
+
     @staticmethod
     def position(pose) -> tuple | None:
         if pose is None:
@@ -237,10 +257,29 @@ class Cooperation:
             self.local_pose_missing_since = now
         return now - self.local_pose_missing_since >= POSE_LOOKUP_GAP_S
 
-    def observe_result(self, explorer, reached: bool, code: int, pose) -> None:
-        if self.kind not in ('explore', 'yield'):
-            return
+    def observe_result(self, explorer, reached: bool, code: int, pose,
+                       cancel_reason: str = '') -> None:
         robot = self.position(pose)
+        if cancel_reason == 'repeated Collision Monitor stops' and robot is not None:
+            self.wall_stop_at = robot
+        if self.kind == 'escape' and self.wall_move is not None:
+            origin, direction, distance = self.wall_move
+            along = (0.0 if robot is None else direction*(
+                (robot[0]-origin[0])*math.cos(origin[2]) + (robot[1]-origin[1])*math.sin(origin[2])))
+            if along >= 0.12:
+                blocked_goal = self.approaches.last_blocked_goal
+                self.approaches.reset()
+                if blocked_goal is not None:
+                    # Give a different frontier priority after escaping; keep all eligible.
+                    self.approaches.anchor = robot
+                    self.approaches.sites.append(blocked_goal)
+                self.wall_stop_at = None
+            elif code not in (102, 202, 9002) and cancel_reason != 'Holding still for the peer pull-aside':
+                self.wall.record(origin, direction, distance)
+                self.no_motion_success = True
+            return
+        if self.kind not in ('explore', 'yield', 'home'):
+            return
         start = self.reposition_start or self.navigation_start
         progress = start is not None and robot is not None and math.dist(start, robot) >= 0.12
         self.no_motion_success = reached and start is not None and robot is not None and not progress
@@ -267,9 +306,10 @@ class Cooperation:
             # A goal accepted inside tolerance does not clear collision evidence
             # at this pose. Give another approach priority on the next pass.
             self.approaches.failed(robot, tuple(self.goal[:2]), explorer.cost_revision)
-        elif code in (105, 106, 208):
+        elif code in (105, 106, 208) or cancel_reason == 'repeated Collision Monitor stops':
             self.approaches.failed(robot, tuple(self.goal[:2]), explorer.cost_revision,
-                                   collision=code == 106, planner_failure=code == 208)
+                                   collision=code == 106 or cancel_reason == 'repeated Collision Monitor stops',
+                                   planner_failure=code == 208)
             self.node.get_logger().info(
                 'Navigation rejected this approach; prefer another path on the next selection')
 
@@ -282,14 +322,14 @@ class Cooperation:
 
     def before_step(self, explorer) -> None:
         peer = self.active_peer()
-        if (not peer or self.kind not in ('explore', 'home') or explorer.phase != 'nav_result'
+        if (not peer or self.kind not in ('explore', 'home', 'escape') or explorer.phase != 'nav_result'
                 or explorer._goal_handle is None or explorer.cancel_since is not None):
             return
         now = time.monotonic()
         reason = None
         if peer.get('kind') == 'yield':
             reason = 'Holding still for the peer pull-aside'
-        elif (peer.get('pose') and self.peer_blocked_since is not None
+        elif (self.kind != 'escape' and peer.get('pose') and self.peer_blocked_since is not None
                 and now-self.peer_blocked_since >= 0.6):
             reason = 'Peer blocks the current route; checking for a pull-aside'
         elif (self.kind == 'explore' and peer.get('kind') == 'explore'

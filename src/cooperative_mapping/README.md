@@ -43,12 +43,12 @@ supervise the first run and confirm the displayed alignment before relying on it
 ## Install
 
 1. Stop the old cooperative or standalone launches on both Pis.
-2. Copy `cooperative_mapping_v14.zip` into `~/Downloads` on **both** Pis.
+2. Copy `cooperative_mapping_v15.zip` into `~/Downloads` on **both** Pis.
 3. On each Pi:
 
 ```bash
 cd ~/Documents/swarm-mono
-python3 -m zipfile -e ~/Downloads/cooperative_mapping_v14.zip src/
+python3 -m zipfile -e ~/Downloads/cooperative_mapping_v15.zip src/
 sudo apt install python3-opencv python3-scipy python3-numpy python3-yaml openssh-client
 python3 -m unittest discover -s src/cooperative_mapping -v
 ```
@@ -236,6 +236,26 @@ Collision Monitor remain active. Cost **253** means the global costmap places
 the robot inside an inflated obstacle footprint; the white SLAM image does not
 show that planner-only inflation. If a wall or disconnected route remains
 inside the measured footprint, the robot still holds.
+
+### Escape from a static obstacle
+
+The cooperative launcher can recover beside walls before or after map merge.
+If the global costmap inflates the current cell, Nav2 rejects an approach by
+a wall, or the Collision Monitor repeatedly stops motion, the explorer checks
+25 cm and 45 cm moves along the robot's current heading in both directions.
+It checks the swept footprint against known free cells and requires more
+clearance at the destination. This can move the robot out of inflation
+without asking the global planner for a complete route from that start.
+It uses Nav2's collision-checked straight-drive behaviors, then replans.
+The same blocked maneuver is not dispatched repeatedly from the same pose.
+
+An all-around LiDAR stop zone covers the padded physical footprint at every
+speed. An outer zone adds clearance in the direction of a slow straight
+command. Turns, higher speeds, and other commands keep the full outer radius
+in every direction. The footprint approach check, LiDAR freshness checks and
+peer motion guard remain active. A move through occupied or unknown space is
+rejected, including when the robot cannot safely clear a corner without
+being repositioned. Test on the Pis with a clear retreat path first.
 
 After one Wait, a failed collision retry now returns to goal selection instead
 of cycling through more global/local costmap clears. The progress-failure

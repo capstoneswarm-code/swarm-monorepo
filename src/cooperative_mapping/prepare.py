@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 import yaml
 
 from motion_policy import RETREAT_DISTANCE
+from wall_escape import RETREAT_SPEED, SHORT_RETREAT_M
 
 
 def statements(code):
@@ -47,6 +48,17 @@ def try_local_reposition(self, now, pos, reachable):
         self.note("No safe route to a nearby reposition target; holding")
         return True
     return self.begin_cooperative_reposition(now, goal, "Repositioning after repeated navigation failures")
+
+def try_wall_escape(self, now, pose, start_cost):
+    move = self.cooperation.choose_wall_escape(self, pose, args.radius, start_cost)
+    if move is None:
+        return False
+    goal, direction, distance = move
+    name = "forward" if direction > 0 else "reverse"
+    suffix = "_short" if distance < 0.4 else ""
+    tree = f"yield_{name}{suffix}_nav.xml"
+    return self.begin_cooperative_reposition(
+        now, goal, f"Moving {name} {distance:.2f} m to clear a nearby obstacle", tree)
 
 def begin_cooperative_reposition(self, now, goal, reason, tree="reposition_nav.xml"):
     self.goal = goal
@@ -95,11 +107,10 @@ if self.future is None and self.cooperation.peer_pulling_aside():
     self.note("Holding still while peer makes room")
     return
 ''')
+            home = None
             for i, statement in enumerate(node.body):
                 if isinstance(statement, ast.If) and ast.unparse(statement.test) == 'self.home_requested':
-                    statement.test = ast.parse(
-                        'self.home_requested and not self.cooperation.peer_is_close((pos.x, pos.y, yaw), args.radius)',
-                        mode='eval').body
+                    home = statement
                 if isinstance(statement, ast.If) and ast.unparse(statement.test) == 'reachable is None':
                     node.body[i:i] = statements('''
 if self.cooperation.peer_is_close((pos.x, pos.y, yaw), args.radius):
@@ -107,7 +118,11 @@ if self.cooperation.peer_is_close((pos.x, pos.y, yaw), args.radius):
         return
     self.note("Peer is close; holding for a verified retreat or for the peer to make room")
     return
-''')
+if self.try_wall_escape(now, (pos.x, pos.y, yaw), start_cost):
+    return
+''') + ([home] if home is not None else [])
+                    if home is not None:
+                        node.body.remove(home)
                     break
             for i, statement in enumerate(node.body):
                 if (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Call)
@@ -145,7 +160,8 @@ if not mask.any():
                         if (isinstance(stmt, ast.Assign) and any(
                             isinstance(t, ast.Name) and t.id == 'code' for t in stmt.targets)):
                             body[i+1:i+1] = statements(
-                                'self.cooperation.observe_result(self, reached, code, self.live_pose())')
+                                'self.cooperation.observe_result(self, reached, code, self.live_pose(), '
+                                'getattr(self, "_cancel_reason", ""))')
                             break
             for condition in ast.walk(node):
                 if not isinstance(condition, ast.If):
@@ -354,19 +370,20 @@ def reposition_tree(source: Path, output: Path) -> None:
 
 def retreat_trees(folder: Path) -> None:
     """Use bounded straight Nav2 behaviors and their default collision checking."""
-    for forward in (True, False):
-        root = ET.Element("root", BTCPP_format="4", main_tree_to_execute="MainTree")
-        bt = ET.SubElement(root, "BehaviorTree", ID="MainTree")
-        if forward:
-            ET.SubElement(bt, "DriveOnHeading", dist_to_travel=str(RETREAT_DISTANCE), speed="0.15",
-                          time_allowance="15.0")
-        else:
-            ET.SubElement(bt, "BackUp", backup_dist=str(-RETREAT_DISTANCE), backup_speed="0.15",
-                          time_allowance="15.0", error_code_id="{backup_error_code}",
-                          error_msg="{backup_error_msg}")
-        ET.indent(root, space="  ")
-        name = "yield_forward_nav.xml" if forward else "yield_reverse_nav.xml"
-        ET.ElementTree(root).write(folder/name, encoding="unicode")
+    for distance, suffix in ((RETREAT_DISTANCE, ""), (SHORT_RETREAT_M, "_short")):
+        for forward in (True, False):
+            root = ET.Element("root", BTCPP_format="4", main_tree_to_execute="MainTree")
+            bt = ET.SubElement(root, "BehaviorTree", ID="MainTree")
+            if forward:
+                ET.SubElement(bt, "DriveOnHeading", dist_to_travel=str(distance),
+                              speed=str(RETREAT_SPEED), time_allowance="15.0")
+            else:
+                ET.SubElement(bt, "BackUp", backup_dist=str(-distance), backup_speed=str(RETREAT_SPEED),
+                              time_allowance="15.0", error_code_id="{backup_error_code}",
+                              error_msg="{backup_error_msg}")
+            ET.indent(root, space="  ")
+            direction = "forward" if forward else "reverse"
+            ET.ElementTree(root).write(folder/f"yield_{direction}{suffix}_nav.xml", encoding="unicode")
 
 
 def use_measured_planning_footprint(launch: str) -> str:
@@ -375,9 +392,12 @@ def use_measured_planning_footprint(launch: str) -> str:
         return launch
     radius = 'radius + 0.04 if name == "global_costmap" else radius'
     explorer = 'str(radius + 0.04)'
-    if launch.count(radius) != 1 or launch.count(explorer) != 1:
+    stop = '    config["collision_monitor"]["ros__parameters"]["StopZone"]["radius"] = radius + 0.07'
+    if launch.count(radius) != 1 or launch.count(explorer) != 1 or launch.count(stop) != 1:
         raise ValueError('Unexpected planning radius calculation in nav2.launch.py')
     result = launch.replace(radius, 'radius', 1).replace(explorer, 'str(radius)', 1)
+    result = result.replace(stop, stop+'\n    from wall_escape import configure_escape_stop\n'
+                           '    configure_escape_stop(config, radius)', 1)
     compile(result, '<cooperative nav2.launch>', 'exec')
     return result
 

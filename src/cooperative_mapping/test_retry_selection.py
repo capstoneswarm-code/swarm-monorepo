@@ -1,5 +1,6 @@
 """Regression checks for repeated collision recovery and transient IMU startup."""
 import errno
+import json
 import unittest
 from unittest.mock import Mock, patch
 
@@ -7,9 +8,53 @@ import numpy as np
 
 from hardware_startup import open_imu
 from retry_selection import ApproachHistory, open_area_goal, retry_penalty
+from wall_escape import SHORT_RETREAT_M, WallEscape, configure_escape_stop
 
 
 class RetryTests(unittest.TestCase):
+    def test_wall_escape_moves_away_with_no_room_for_a_long_backup(self):
+        grid = np.zeros((60, 60), dtype=np.int8)
+        grid[:, 34] = 100  # front wall 20 cm away
+        grid[:, 17] = 100  # rear wall 60 cm away; safe short move only
+        geometry = (0.05, -1.5, -1.5, 0.0)
+        pose = (0.0, 0.0, 0.0)
+        escape = WallEscape()
+        goal, direction, distance = escape.choose(grid, geometry, pose, 0.14)
+        self.assertEqual((direction, distance), (-1, SHORT_RETREAT_M))
+        self.assertEqual(goal[:2], (-SHORT_RETREAT_M, 0.0))
+        escape.record(pose, direction, distance)
+        self.assertIsNone(escape.choose(grid, geometry, pose, 0.14))
+        grid[:, 17] = 0
+        self.assertLess(escape.choose(grid, geometry, pose, 0.14)[0][0], -SHORT_RETREAT_M)
+
+    def test_wall_escape_rejects_unknown_rear_and_inset_obstacle(self):
+        grid = np.zeros((60, 60), dtype=np.int8)
+        grid[:, 34] = 100
+        geometry = (0.05, -1.5, -1.5, 0.0)
+        grid[:, :26] = -1
+        self.assertIsNone(WallEscape().choose(grid, geometry, (0., 0., 0.), 0.14))
+        grid[:, :26] = 0
+        grid[30, 32] = 100  # intersects the hard footprint at the start
+        self.assertIsNone(WallEscape().choose(grid, geometry, (0., 0., 0.), 0.14))
+
+    def test_stop_envelope_keeps_body_stop_and_mirrors_clearance(self):
+        params = {'polygons': ['StopZone', 'FootprintApproach'],
+                  'StopZone': dict(type='circle', action_type='stop', radius=0.21),
+                  'FootprintApproach': {'enabled': True}}
+        configure_escape_stop({'collision_monitor': {'ros__parameters': params}}, 0.14)
+        self.assertAlmostEqual(params['BodyStop']['radius'], 0.16)
+        self.assertEqual(params['FootprintApproach'], {'enabled': True})
+        stop = params['StopZone']
+        self.assertEqual(stop['velocity_polygons'], ['crawl_forward', 'crawl_reverse', 'full'])
+        forward, reverse, full = (np.array(json.loads(stop[d]['points']))
+                                  for d in stop['velocity_polygons'])
+        self.assertGreaterEqual(forward[:, 0].max(), 0.21)
+        self.assertLessEqual(reverse[:, 0].min(), -0.21)
+        self.assertGreater(forward[:, 0].min(), -0.18)
+        self.assertLess(reverse[:, 0].max(), 0.18)
+        self.assertGreaterEqual(full[:, 1].max(), 0.21)
+        self.assertLessEqual(full[:, 1].min(), -0.21)
+
     def test_failed_goal_gets_soft_cost_and_stops_repeating_on_identical_grid(self):
         history = ApproachHistory()
         self.assertFalse(history.at(1.24, 0.41))
