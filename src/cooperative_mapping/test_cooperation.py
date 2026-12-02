@@ -18,7 +18,9 @@ import numpy as np
 from scipy import ndimage as ndi
 
 from core import Grid, agreement, inverse, merge, must_yield, register, separation_mask, transform, validate_fit, wall_features
-from map_clearance import observed_free_cells, peer_only_body_cells, scan_corroborates_clearance
+from map_clearance import (
+    RecentFreeEvidence, observed_free_cells, peer_only_body_cells, scan_corroborates_clearance,
+)
 from peer_scan import peer_returns
 from prepare import patch_explorer, prepare
 
@@ -56,6 +58,27 @@ HAS_SIFT = importlib.util.find_spec("cv2") is not None
 
 
 class CoreTests(unittest.TestCase):
+    def test_recent_free_evidence_expires_and_is_revoked_by_a_fresh_hit(self):
+        grid = Grid(np.full((2, 5), 100, dtype=np.int8), 0.05, 0.0, 0.0)
+        cells = np.array([[0, 0], [0, 1], [0, 4]])
+        history = RecentFreeEvidence()
+        none = np.empty((0, 2))
+        frame = ('registered', 1)
+        self.assertEqual(history.apply(grid, cells, np.array([True, False, True]), none,
+                                       0.0, frame).tolist(), [[0, 0], [0, 4]])
+        hit = grid.points([0], [4])
+        self.assertEqual(history.apply(grid, cells, np.array([False]*3), hit,
+                                       1.0, frame).tolist(), [[0, 0]])
+        self.assertEqual(history.apply(grid, cells, np.array([False]*3), none,
+                                       5.1, frame).tolist(), [])
+
+    def test_peer_cells_are_not_cleared_by_cached_free_evidence(self):
+        grid = Grid(np.full((20, 20), 100, dtype=np.int8), 0.05, 0.0, 0.0)
+        cells = np.array([[4, 4], [4, 15]])
+        history = RecentFreeEvidence()
+        self.assertEqual(history.apply(grid, cells, np.array([True, True]), np.empty((0, 2)),
+                                       0.0, ('registered', 1), (.2, .2, .14)).tolist(), [[4, 15]])
+
     def test_occupied_votes_keep_source_identity_and_nav_conservative(self):
         local = Grid(np.array([[100, 100, 0, -1, 100]], dtype=np.int8), 0.05, 0.0, 0.0)
         peer = Grid(np.array([[100, 0, 100, 100, -1]], dtype=np.int8), 0.05, 0.0, 0.0)

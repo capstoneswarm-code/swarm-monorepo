@@ -278,6 +278,9 @@ async function render(data) {
       if (mapCheck?.home_candidates) {
         notes.push(`Home map: ${mapCheck.home_cleared}/${mapCheck.home_candidates} peer-only cells cleared by live scans`);
       }
+      if (mapCheck?.scan_cleared) {
+        notes.push(`Navigation: ${mapCheck.scan_cleared} old occupied cells cleared by recent scans`);
+      }
       if (enabled("frontiers") && counts) notes.push(counts.eligible.count+" eligible, "+counts.filtered.count+" reserved/filtered, "+counts.unreachable.count+" unreachable");
       if (debug.collision?.zone && debug.collision.action !== 0) notes.push("Collision Monitor: "+debug.collision.zone);
       if (debug.mapping_peer_returns) notes.push(`Mapping filter: ${debug.mapping_peer_returns} peer returns`);

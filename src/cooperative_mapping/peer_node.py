@@ -28,7 +28,10 @@ from distributed import ScanMatcher, compose, consensus, worthwhile_refinement
 from diagnostics import Diagnostics
 from inspection import Inspector, pose_state
 from map_archive import SharedArchive
-from map_clearance import cell_values, observed_free_cells, peer_only_body_cells, scan_corroborates_clearance
+from map_clearance import (
+    RecentFreeEvidence, cell_corners, cell_values, nearby_occupied_cells,
+    observed_free_cells, peer_only_body_cells, scan_corroborates_clearance,
+)
 from navigation_clearance import PHYSICAL_FOOTPRINT_TOPIC, body_polygon
 from peer_scan import MAPPING_SCAN_TOPIC, peer_returns
 from route_priority import remaining_route
@@ -67,7 +70,9 @@ class PeerNode(Node):
         self.raw_at = self.pose_at = self.peer_at = self.intent_at = -math.inf
         self.pose = self.intent = self.remote = self.alignment = self.output = None
         self.scan = self.edge = None
-        self.navigation_scans = deque(maxlen=2)
+        self.navigation_scans = deque(maxlen=3)
+        self.recent_free = RecentFreeEvidence()
+        self.free_evidence_transform = None
         self.navigation_map_status = None
         self.navigation_home = None
         self.mapping_scan_skipped = 0
@@ -573,13 +578,14 @@ class PeerNode(Node):
             self.status_pub.publish(String(data=mode))
 
     def scans_confirm_body_clear(self, pose: tuple) -> bool:
-        if len(self.navigation_scans) != 2:
+        scans = tuple(self.navigation_scans)[-2:]
+        if len(scans) != 2:
             return False
         now = self.get_clock().now().nanoseconds
         previous_stamp = -1
         try:
             map_from_odom = tf_pose(self.tf.lookup_transform("map", "odom", Time()))
-            for message in self.navigation_scans:
+            for message in scans:
                 stamp = Time.from_msg(message.header.stamp)
                 if (stamp.nanoseconds <= previous_stamp
                         or not -0.03 <= (now-stamp.nanoseconds)*1e-9 < 0.5):
@@ -599,7 +605,8 @@ class PeerNode(Node):
         return True
 
     def home_cells_with_free_rays(self, grid: Grid, cells: np.ndarray) -> np.ndarray:
-        if not len(cells) or len(self.navigation_scans) != 2:
+        scans = tuple(self.navigation_scans)[-2:]
+        if not len(cells) or len(scans) != 2:
             return cells[:0]
         half = grid.resolution/2
         corners = grid.points(*cells.T)[:, None, :] + np.array(
@@ -609,7 +616,7 @@ class PeerNode(Node):
         previous = -1
         try:
             correction = tf_pose(self.tf.lookup_transform("map", "odom", Time()))
-            for msg in self.navigation_scans:
+            for msg in scans:
                 stamp = Time.from_msg(msg.header.stamp)
                 if stamp.nanoseconds <= previous or not -0.03 <= (now-stamp.nanoseconds)*1e-9 < 0.5:
                     return cells[:0]
@@ -623,7 +630,58 @@ class PeerNode(Node):
             return cells[:0]
         return cells[valid]
 
-    def navigation_grid(self, grid: Grid, local: Grid, pose: tuple) -> tuple[Grid, tuple]:
+    def clear_stale_observations(
+        self, grid: Grid, pose: tuple, alignment: tuple, peer: tuple | None,
+    ) -> np.ndarray:
+        candidates = nearby_occupied_cells(grid, pose, 1.6)
+        scans = tuple(self.navigation_scans)
+        if not len(candidates) or len(scans) != 3:
+            return candidates[:0]
+        if len(candidates) > 900:
+            distances = np.linalg.norm(grid.points(*candidates.T)-pose[:2], axis=1)
+            candidates = candidates[np.argsort(distances, kind="stable")[:900]]
+        corners = cell_corners(grid, candidates)
+        now = self.get_clock().now().nanoseconds
+        clear = np.ones(len(candidates), dtype=bool)
+        new_hits = []
+        previous = -1
+        try:
+            correction = tf_pose(self.tf.lookup_transform("map", "odom", Time()))
+            old = self.free_evidence_transform
+            if (old is None or math.dist(old[:2], correction[:2]) > 0.05
+                    or abs(math.remainder(old[2]-correction[2], math.tau)) > 0.04):
+                self.recent_free.cells.clear()
+                self.free_evidence_transform = correction
+            for i, msg in enumerate(scans):
+                stamp = Time.from_msg(msg.header.stamp)
+                age = (now-stamp.nanoseconds)*1e-9
+                if (stamp.nanoseconds <= previous or not -0.03 <= age < 0.75
+                        or i == len(scans)-1 and age >= 0.30):
+                    return candidates[:0]
+                previous = stamp.nanoseconds
+                scanner = compose(correction,
+                    tf_pose(self.tf.lookup_transform("odom", msg.header.frame_id, stamp)))
+                ranges = np.asarray(msg.ranges, dtype=float)
+                angles = msg.angle_min+np.arange(len(ranges))*msg.angle_increment
+                valid = (np.isfinite(ranges) & np.isfinite(angles)
+                         & (ranges >= msg.range_min) & (ranges > 0)
+                         & (ranges <= msg.range_max))
+                if np.count_nonzero(valid) < 12:
+                    return candidates[:0]
+                near = valid & (ranges <= 4.0)
+                local_hits = np.column_stack((ranges[near]*np.cos(angles[near]),
+                                              ranges[near]*np.sin(angles[near])))
+                new_hits.append(transform(local_hits, scanner))
+                projected = transform(corners.reshape(-1, 2), inverse(scanner)).reshape(-1, 4, 2)
+                clear &= observed_free_cells(projected, ranges, msg.angle_min,
+                                             msg.angle_increment, msg.range_min, msg.range_max)
+        except (TransformException, ValueError):
+            return candidates[:0]
+        return self.recent_free.apply(grid, candidates, clear, np.vstack(new_hits), time.monotonic(),
+                                      alignment, peer)
+
+    def navigation_grid(self, grid: Grid, local: Grid, pose: tuple, alignment: tuple,
+                        peer: tuple | None) -> tuple[Grid, tuple]:
         start = np.array([pose[:2]])
         original = int(cell_values(grid, start)[0])
         local_value = int(cell_values(local, start)[0])
@@ -633,8 +691,8 @@ class PeerNode(Node):
         home = self.navigation_home
         home_cells = peer_only_body_cells(grid, local, home, self.radius) if home is not None else cells[:0]
         home_clear = self.home_cells_with_free_rays(grid, home_cells)
-        if len(home_clear):
-            changes = np.unique(np.vstack((changes, home_clear)), axis=0)
+        scan_clear = self.clear_stale_observations(grid, pose, alignment, peer)
+        changes = np.unique(np.vstack((changes, home_clear, scan_clear)), axis=0)
         if len(changes):
             data = grid.data.copy()
             data[changes[:, 0], changes[:, 1]] = 0
@@ -642,7 +700,8 @@ class PeerNode(Node):
         self.navigation_map_status = dict(local_cell=local_value, shared_cell=original,
             navigation_cell=int(cell_values(grid, start)[0]),
             peer_candidates=len(cells), peer_cleared=len(cells) if cleared else 0,
-            home_candidates=len(home_cells), home_cleared=len(home_clear))
+            home_candidates=len(home_cells), home_cleared=len(home_clear),
+            scan_cleared=len(scan_clear))
         if home is not None:
             self.navigation_map_status["home_cell"] = int(cell_values(grid, np.array([home]))[0])
         return grid, tuple(map(tuple, changes))
@@ -658,11 +717,20 @@ class PeerNode(Node):
             local = self.raw
             local_fresh = now-self.raw_at < 6.0
             pose = self.pose if now-self.pose_at < 0.35 else None
+            alignment = None
+            peer = None
+            if paired:
+                output = self.output
+                alignment = (output["alignment"]["lineage"], output["alignment"]["id"])
+                if pose_ok(self.remote["pose"]):
+                    xy = compose(output["pose"], self.remote["pose"])[:2]
+                    peer = (*xy, self.remote["radius"])
         cleared = ()
         if paired and local_fresh and local is not None and pose_ok(pose):
-            grid, cleared = self.navigation_grid(grid, local, pose)
+            grid, cleared = self.navigation_grid(grid, local, pose, alignment, peer)
         else:
             self.navigation_map_status = None
+            self.recent_free.cells.clear()
         revision = (paired, packet["revision"], cleared)
         with self.lock:
             # Keep the explorer's freshness heartbeat, but avoid repeatedly
