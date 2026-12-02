@@ -695,7 +695,7 @@ def prepare(root: Path | str, robot: str) -> Path:
     # First two-robot runs use a modest cooperative cruise cap, independent of
     # the wheel calibration and of the normal single-robot speed.
     smoothing = config['velocity_smoother']['ros__parameters']
-    smoothing['max_velocity'][0] = min(0.35, smoothing['max_velocity'][0])
+    # smoothing['max_velocity'][0] = min(0.35, smoothing['max_velocity'][0])
     server = config['controller_server']['ros__parameters']
     # Give the Pi time for the control cycle alongside scan matching and TF.
     server['controller_frequency'] = min(10.0, server.get('controller_frequency', 20.0))
