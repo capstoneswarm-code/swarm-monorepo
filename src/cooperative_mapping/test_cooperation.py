@@ -261,6 +261,9 @@ def main():
             for name in names:
                 (src/name).write_text('# nav2_params\n')
             (src/'nav2.launch.py').write_text('from pathlib import Path\nFOLDER = Path(__file__).resolve().parent\n# nav2_params\n')
+            (src/'mapping.launch.py').write_text(
+                'def write_params(folder, config):\n'
+                '    params = folder / "slam_mapping.generated.yaml"\n')
             (src/'frontier_explorer.py').write_text(self.source())
             (src/'web_map.py').write_text("TOPIC = '/map'\n")
             (src/'exploration_nav.xml').write_text(

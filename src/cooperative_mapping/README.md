@@ -43,12 +43,12 @@ supervise the first run and confirm the displayed alignment before relying on it
 ## Install
 
 1. Stop the old cooperative or standalone launches on both Pis.
-2. Copy `cooperative_mapping_v11.zip` into `~/Downloads` on **both** Pis.
+2. Copy `cooperative_mapping_v12.zip` into `~/Downloads` on **both** Pis.
 3. On each Pi:
 
 ```bash
 cd ~/Documents/swarm-mono
-python3 -m zipfile -e ~/Downloads/cooperative_mapping_v11.zip src/
+python3 -m zipfile -e ~/Downloads/cooperative_mapping_v12.zip src/
 sudo apt install python3-opencv python3-scipy python3-numpy python3-yaml openssh-client
 python3 -m unittest discover -s src/cooperative_mapping -v
 ```
@@ -236,3 +236,20 @@ and waits for peer acknowledgement before advancing the alignment version.
 Unchanged maps are republished as a heartbeat every four seconds rather than
 on every map timer tick. These changes reduce avoidable churn; they do not
 repair lost ROS TF.
+
+### Stop-and-go motion with Nav2 error 102
+
+A solo swarm1 run logged time-stamped `odom` to `map` lookups newer than
+the last available TF, followed by Nav2 aborts and stale command rejection.
+The cooperative profile uses a 5 cm SLAM grid, publishes the grid every
+2 seconds, and uses 5 cm / 0.05 rad minimum travel thresholds for scan
+matching. It requests 10 Hz for the controller. This reduces work in solo
+and shared mode; it does not change how often SLAM publishes TF, local
+obstacle updates, or command freshness checks. The original standalone
+parameters are untouched.
+
+If a Pi has no local map, start with `--no-explore` and capture the launch
+output with `2>&1 | tee /tmp/swarm-start.log`. Check the first error from
+`async_slam_toolbox_node` or `sllidar_node` before investigating merge.
+Without an active SLAM node, the planner waiting for `map` and an empty
+cooperative viewer are downstream symptoms.

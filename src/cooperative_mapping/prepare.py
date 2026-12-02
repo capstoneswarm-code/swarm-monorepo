@@ -353,6 +353,23 @@ def steer_profile(config: dict, robot: str) -> None:
         profile['lookahead_dist'] = min(profile['lookahead_dist'], 0.9)
 
 
+def reduce_mapping_load(launch: str) -> str:
+    """Reduce scan matching and grid work in the cooperative runtime only."""
+    anchor = '    params = folder / "slam_mapping.generated.yaml"'
+    if launch.count(anchor) != 1:
+        raise ValueError('Unexpected SLAM parameter output in mapping.launch.py')
+    tuning = """    slam = config["slam_toolbox"]["ros__parameters"]
+    slam["resolution"] = max(0.05, slam["resolution"])
+    slam["map_update_interval"] = max(2.0, slam["map_update_interval"])
+    slam["minimum_travel_distance"] = max(0.05, slam["minimum_travel_distance"])
+    slam["minimum_travel_heading"] = max(0.05, slam["minimum_travel_heading"])
+
+"""
+    result = launch.replace(anchor, tuning + anchor, 1)
+    compile(result, '<cooperative mapping.launch>', 'exec')
+    return result
+
+
 def patch_bridge(source: str, robot: str) -> str:
     """Only the copied bridge gets pivot headroom; leave serial/stop logic intact."""
     if robot == 'swarm1':
@@ -390,6 +407,7 @@ def prepare(root, robot):
             raise FileNotFoundError(f'Missing current single-robot file: {source/name}')
     patched = patch_explorer((source/'frontier_explorer.py').read_text())
     launch_source = (source/'nav2.launch.py').read_text()
+    mapping = reduce_mapping_load((source/'mapping.launch.py').read_text())
     launch_tree = ast.parse(launch_source)
     roots = [n for n in launch_tree.body if isinstance(n, ast.Assign)
              and any(isinstance(t, ast.Name) and t.id == 'FOLDER' for t in n.targets)]
@@ -411,8 +429,11 @@ def prepare(root, robot):
     # the wheel calibration and of the normal single-robot speed.
     smoothing = config['velocity_smoother']['ros__parameters']
     smoothing['max_velocity'][0] = min(0.35, smoothing['max_velocity'][0])
+    server = config['controller_server']['ros__parameters']
+    # Give the Pi time for the control cycle alongside scan matching and TF.
+    server['controller_frequency'] = min(10.0, server.get('controller_frequency', 20.0))
     for name in ('FollowPath', 'HomeFollowPath'):
-        controller = config['controller_server']['ros__parameters'][name]
+        controller = server[name]
         controller['desired_linear_vel'] = min(
             controller['desired_linear_vel'], smoothing['max_velocity'][0])
     steer_profile(config, robot)
@@ -449,6 +470,7 @@ def prepare(root, robot):
         overlay.write_text(code)
     (folder/'frontier_explorer.py').write_text(patched)
     (folder/'nav2.launch.py').write_text(use_measured_planning_footprint(launch_source))
+    (folder/'mapping.launch.py').write_text(mapping)
     (folder/config_path.name).write_text(yaml.safe_dump(config, sort_keys=False))
     # Compatibility with launch versions that still load the unsuffixed name.
     (folder/'nav2_params.yaml').write_text(yaml.safe_dump(config, sort_keys=False))
