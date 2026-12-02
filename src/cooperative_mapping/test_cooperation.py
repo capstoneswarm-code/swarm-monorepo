@@ -266,6 +266,7 @@ def main():
                 '    params = folder / "slam_mapping.generated.yaml"\n')
             (src/'frontier_explorer.py').write_text(self.source())
             (src/'web_map.py').write_text("TOPIC = '/map'\n")
+            (src/'manual_nav.xml').write_text('<root><BehaviorTree><AlwaysSuccess/></BehaviorTree></root>')
             (src/'exploration_nav.xml').write_text(
                 '<root><RoundRobin><Wait/><BackUp/></RoundRobin>'
                 '<ComputePathToPose/><FollowPath/></root>')

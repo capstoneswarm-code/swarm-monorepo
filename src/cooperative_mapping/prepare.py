@@ -10,6 +10,11 @@ from motion_policy import RETREAT_DISTANCE
 from wall_escape import RETREAT_SPEED, SHORT_RETREAT_M
 
 
+ROLLING_VELOCITY_M_S = 0.14
+PIVOT_LIMIT_RAD_S = 2.4
+REPLAN_MAX_AGE_S = 6.0
+
+
 def statements(code):
     return ast.parse(code).body
 
@@ -304,6 +309,34 @@ def patch_explorer(source):
     return result
 
 
+def prefer_valid_path(navigation: ET.Element) -> None:
+    """Keep a recently computed path for the same goal while it is still valid."""
+    planner = navigation.find(".//RecoveryNode[@name='ComputePathToPose']")
+    follower = navigation.find(".//RecoveryNode[@name='FollowPath']")
+    if planner is None or follower is None or len(follower) != 2 or follower[1].tag != 'Sequence':
+        return
+    if len(planner) != 2 or planner[0].tag != 'ComputePathToPose':
+        return
+    compute = planner[0]
+    path = compute.attrib['path']
+    planner.remove(compute)
+    fallback = ET.Element('Fallback', name='PreferStillValidPath')
+    keep = ET.SubElement(fallback, 'ReactiveSequence', name='KeepActivePath')
+    ET.SubElement(ET.SubElement(keep, 'Inverter'), 'GlobalUpdatedGoal')
+    ET.SubElement(keep, 'ScriptCondition', code='cooperative_keep_path == 1')
+    ET.SubElement(ET.SubElement(keep, 'Inverter'), 'PathExpiringTimer',
+                  seconds=str(REPLAN_MAX_AGE_S), path=path)
+    ET.SubElement(keep, 'IsPathValid', path=path, server_timeout='100')
+    refresh = ET.SubElement(fallback, 'Sequence', name='ComputeFreshPath')
+    ET.SubElement(refresh, 'Script', code='cooperative_keep_path = 0')
+    refresh.append(compute)
+    ET.SubElement(refresh, 'Script', code='cooperative_keep_path = 1')
+    planner.insert(0, fallback)
+    # A new path is needed after tracking fails, even if the old one looks
+    # clear in the global grid. Local tracking and collision checks are unchanged.
+    follower[1].insert(0, ET.Element('Script', code='cooperative_keep_path = 0'))
+
+
 def guard_backup(tree_path: Path) -> None:
     """A planner-only failure may clear or wait, but must not trigger reverse."""
     tree = ET.parse(tree_path)
@@ -328,7 +361,8 @@ def guard_backup(tree_path: Path) -> None:
         original = bt[0]
         bt.remove(original)
         sequence = ET.SubElement(bt, 'Sequence', name='CooperativeRecovery')
-        ET.SubElement(sequence, 'Script', code='cooperative_wait_used := 0')
+        prefer_valid_path(original)
+        ET.SubElement(sequence, 'Script', code='cooperative_wait_used := 0; cooperative_keep_path := 0')
         sequence.append(original)
         for clearing in original.findall(".//Sequence[@name='ClearingActions']"):
             # Clearing before the single Wait is useful. After that wait and
@@ -339,6 +373,8 @@ def guard_backup(tree_path: Path) -> None:
             for index, child in enumerate(list(parent)):
                 if child.tag != 'Wait':
                     continue
+                if float(child.get('wait_duration', '1.0')) > 1.0:
+                    child.set('wait_duration', '1.0')
                 gate = ET.Element('Sequence', name='OneWaitPerGoal')
                 ET.SubElement(gate, 'ScriptCondition', code='cooperative_wait_used == 0')
                 ET.SubElement(gate, 'Script', code='cooperative_wait_used = 1')
@@ -420,17 +456,26 @@ def use_measured_planning_footprint(launch: str) -> str:
 
 
 def steer_profile(config: dict, robot: str) -> None:
-    """Help swarm1 clear its measured pivot breakaway threshold."""
-    if robot != 'swarm1':
-        return
+    """Prefer rolling arcs and avoid repeatedly asking for sub-deadband speed."""
     server = config['controller_server']['ros__parameters']
     smoother = config['velocity_smoother']['ros__parameters']
-    smoother['max_velocity'][2] = 2.4
-    smoother['min_velocity'][2] = -2.4
+    smoother['max_velocity'][2] = PIVOT_LIMIT_RAD_S
+    smoother['min_velocity'][2] = -PIVOT_LIMIT_RAD_S
+    smoother['min_velocity'][0] = -RETREAT_SPEED
     for name in ('FollowPath', 'HomeFollowPath'):
         profile = server[name]
-        profile['rotate_to_heading_angular_vel'] = 2.4
-        profile['lookahead_dist'] = min(profile['lookahead_dist'], 0.9)
+        profile['rotate_to_heading_angular_vel'] = PIVOT_LIMIT_RAD_S
+        profile['rotate_to_heading_min_angle'] = max(profile.get('rotate_to_heading_min_angle', 0.2), 0.65)
+        # RPP limits a pivot relative to measured yaw rate. At 10 Hz a
+        # 10 rad/s² controller limit only requests 1 rad/s from rest.
+        # Leave the actual velocity smoother acceleration/deceleration limits intact.
+        profile['max_angular_accel'] = max(profile.get('max_angular_accel', 10.0),
+                                           PIVOT_LIMIT_RAD_S*server['controller_frequency'])
+        if robot == 'swarm1':
+            profile['lookahead_dist'] = min(profile['lookahead_dist'], 0.9)
+        floor = min(ROLLING_VELOCITY_M_S, profile['desired_linear_vel'])
+        for key in ('min_approach_linear_velocity', 'regulated_linear_scaling_min_speed'):
+            profile[key] = min(profile['desired_linear_vel'], max(profile.get(key, 0.0), floor))
 
 
 def align_navigation_frames(config: dict) -> None:
@@ -462,12 +507,13 @@ def reduce_mapping_load(launch: str) -> str:
 
 
 def patch_bridge(source: str, robot: str) -> str:
-    """Only the copied bridge gets pivot headroom; leave serial/stop logic intact."""
-    if robot == 'swarm1':
-        anchor = 'abs(angular) / 2.0'
-        if source.count(anchor) != 1:
-            raise ValueError('Unexpected swarm1 bridge angular limit; inspect robot_demo.py')
-        source = source.replace(anchor, 'abs(angular) / (2.4 if abs(linear) <= 0.02 else 2.0)', 1)
+    """Allow a larger pivot command and omit the optional post-turn pause."""
+    anchor = 'abs(angular) / 2.0'
+    if source.count(anchor) != 1:
+        raise ValueError(f'Unexpected {robot} bridge angular limit; inspect robot_demo.py')
+    source = source.replace(anchor,
+                            f'abs(angular) / ({PIVOT_LIMIT_RAD_S} if abs(linear) <= 0.02 else 2.0)', 1)
+    source = source.replace('    TURN_PAUSE_S = 0.35\n', '    TURN_PAUSE_S = 0.0\n', 1)
     probes = (
         ('            if nav2:\n                self.nav_velocity = NavVelocity',
          '            if nav2:\n                from geometry_msgs.msg import Vector3Stamped\n                self.wheel_target_pub = self.create_publisher(Vector3Stamped, "wheel_targets", 1)\n                self.wheel_target_next = 0.0\n                self.nav_velocity = NavVelocity'),
@@ -535,6 +581,8 @@ def prepare(root, robot):
     if 'drive_on_heading' not in plugins:
         plugins.append('drive_on_heading')
         behaviors['drive_on_heading'] = {'plugin': 'nav2_behaviors::DriveOnHeading'}
+    for name in ('backup', 'drive_on_heading'):
+        behaviors.setdefault(name, {})['minimum_speed'] = min(ROLLING_VELOCITY_M_S, RETREAT_SPEED)
     # Normalize behavior-tree paths without touching hardware calibration.
     nav = config['bt_navigator']['ros__parameters']
     for key in ('default_nav_to_pose_bt_xml', 'default_nav_through_poses_bt_xml'):
@@ -550,7 +598,10 @@ def prepare(root, robot):
     bridge = folder/'robot_demo.py'
     if 'class NavVelocity:' in bridge.read_text():
         bridge.write_text(patch_bridge(bridge.read_text(), robot))
-    for name in ('exploration_nav.xml', 'home_nav.xml'):
+    trees = {'exploration_nav.xml', 'home_nav.xml', 'manual_nav.xml'}
+    if nav.get('default_nav_to_pose_bt_xml'):
+        trees.add(Path(nav['default_nav_to_pose_bt_xml']).name)
+    for name in sorted(trees):
         if (folder/name).is_file():
             guard_backup(folder/name)
     reposition_tree(folder/'exploration_nav.xml', folder/'reposition_nav.xml')

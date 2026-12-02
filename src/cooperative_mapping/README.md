@@ -43,12 +43,12 @@ supervise the first run and confirm the displayed alignment before relying on it
 ## Install
 
 1. Stop the old cooperative or standalone launches on both Pis.
-2. Copy `cooperative_mapping_v16.zip` into `~/Downloads` on **both** Pis.
+2. Copy `cooperative_mapping_v17.zip` into `~/Downloads` on **both** Pis.
 3. On each Pi:
 
 ```bash
 cd ~/Documents/swarm-mono
-python3 -m zipfile -e ~/Downloads/cooperative_mapping_v16.zip src/
+python3 -m zipfile -e ~/Downloads/cooperative_mapping_v17.zip src/
 sudo apt install python3-opencv python3-scipy python3-numpy python3-yaml openssh-client
 python3 -m unittest discover -s src/cooperative_mapping -v
 ```
@@ -120,12 +120,28 @@ samples, so record a ROS bag if the order within a stop or turn matters. The
 sent L/R pair shows the logical targets handed to the motor board; the encoder
 pair is the measured speed in the same body convention.
 
-The generated swarm1 profile uses a 0.9 m maximum path lookahead and allows
-2.4 rad/s during pivots (0.144 m/s nominal per wheel with 0.12 m track width).
-The previous 2.0 rad/s produced 0.120 m/s per wheel, close to swarm1's observed
-startup threshold. The bridge's normal driving angular limit, cruise cap,
-collision checks and wheel calibration remain in place. Verify the physical
-response on a supervised run.
+### Keep rolling on clear routes
+
+Both cooperative profiles let Nav2 follow gentle heading changes as arcs
+instead of pivoting for a heading change of about 11°. They start considering
+in-place alignment around 37° and still align at the goal if needed.
+The speed floor in path and arrival regulation is 0.14 m/s or the selected
+controller's lower cruise setting. This is a controller target; Collision
+Monitor can still reduce it or stop the robot. The cooperative bridge omits
+the optional pause after a pivot.
+
+While following the same goal, Nav2 keeps a recent path if it still passes
+the global path check. A changed goal, invalid or expired path, or failed
+tracking still requests a new path. If recovery needs its Wait behavior,
+the cooperative duration is at most one second. Backup remains available
+for the same progress failures.
+
+The reverse limit matches the 0.15 m/s retreat requests. Both robots have up
+to 2.4 rad/s during pivots (0.144 m/s nominal per wheel on a 0.12 m track),
+with the same smoothing ramps. Swarm1 still uses up to 0.9 m of lookahead.
+The forward cruise cap, collision zones, peer guard and command timeouts are
+unchanged. Check that each robot rolls through gentle arcs at the new
+requested speeds before relying on the setting in tight spaces.
 
 ## How much overlap?
 
