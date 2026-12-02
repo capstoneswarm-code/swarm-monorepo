@@ -6,6 +6,40 @@ import numpy as np
 from core import Grid, separation_mask
 
 
+class FrontierProgress:
+    """Track new ground toward a frontier, rather than distance driven."""
+
+    def __init__(self) -> None:
+        self.since: float | None = None
+        self.best_goal = math.inf
+        self.best_route = math.inf
+
+    def stalled(self, position: tuple, goal: tuple, path: list, now: float) -> bool:
+        distance = math.dist(position, goal[:2])
+        if distance > 2.0:
+            self.__init__()
+            return False
+        remaining = math.inf
+        if len(path) >= 2:
+            xy = np.asarray(path)
+            offset = np.linalg.norm(xy-position, axis=1)
+            nearest = int(np.argmin(offset))
+            if offset[nearest] <= 0.35:
+                remaining = float(offset[nearest] + np.linalg.norm(
+                    np.diff(xy[nearest:], axis=0), axis=1).sum())
+        if (self.since is None or distance <= self.best_goal-0.15
+                or remaining < self.best_route-0.15):
+            self.since = now
+            self.best_goal = min(distance, self.best_goal)
+            self.best_route = min(remaining, self.best_route)
+        return now-self.since >= 25.0
+
+
+def approach_still_occupied(marker: dict | None, position: list | tuple | None) -> bool:
+    """Keep a handoff on hold only while the former owner is near the failed approach."""
+    return bool(marker and position and math.dist(position[:2], marker['at'][:2]) < 0.65)
+
+
 def detour_waypoint(
     reachable: np.ndarray, geometry: tuple, start: tuple, goal: tuple,
     failed_path: list[tuple], peer_pose: list | None = None, peer_path: list | None = None,

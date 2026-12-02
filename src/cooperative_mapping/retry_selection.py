@@ -51,6 +51,7 @@ class ApproachHistory:
         self.last_grid_failure = None
         self.collision_count = 0
         self.planner_failure_count = 0
+        self.stalled = False
         self.last_blocked_goal = None
 
     def reset(self) -> None:
@@ -60,6 +61,7 @@ class ApproachHistory:
         self.last_grid_failure = None
         self.collision_count = 0
         self.planner_failure_count = 0
+        self.stalled = False
         self.last_blocked_goal = None
 
     def at(self, x: float, y: float) -> tuple:
@@ -67,7 +69,8 @@ class ApproachHistory:
             self.reset()
         return tuple(self.sites)
 
-    def failed(self, robot: tuple, goal: tuple, revision: int, *, collision=False, planner_failure=False) -> None:
+    def failed(self, robot: tuple, goal: tuple, revision: int, *, collision=False,
+               planner_failure=False, stalled=False) -> None:
         self.at(*robot)
         if self.anchor is None:
             self.anchor = robot
@@ -79,11 +82,12 @@ class ApproachHistory:
             self.collision_count += 1
         if planner_failure:
             self.planner_failure_count += 1
-        if collision or planner_failure:
+        self.stalled |= stalled
+        if collision or planner_failure or stalled:
             self.last_blocked_goal = goal
 
     def blocked_nearby(self) -> bool:
-        return self.collision_count + self.planner_failure_count >= 2
+        return self.stalled or self.collision_count + self.planner_failure_count >= 2
 
     def reposition_failed(self, robot: tuple, goal: tuple[float, float]) -> None:
         """Remember attempted fallback destinations at this start, without a time limit."""

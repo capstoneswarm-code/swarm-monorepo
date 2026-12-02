@@ -16,10 +16,23 @@ SWARM1_PIVOT_LIMIT_RAD_S = 2.4
 YAW_BRAKING_RAD_S2 = 3.0
 PIVOT_SETTLE_S = 0.20
 REPLAN_MAX_AGE_S = 6.0
+MIN_FRONTIER_CELLS = 10
 
 
 def statements(code):
     return ast.parse(code).body
+
+
+def set_frontier_minimum(function: ast.FunctionDef) -> None:
+    """Apply the same connected-cell threshold to planning and the viewer."""
+    calls = [
+        call for call in ast.walk(function)
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+        and call.func.id == 'large_frontiers'
+    ]
+    if len(calls) != 1 or len(calls[0].args) != 2:
+        raise ValueError(f'Unexpected frontier grouping in {function.name}')
+    calls[0].args[1] = ast.Constant(MIN_FRONTIER_CELLS)
 
 
 class ExplorerPatch(ast.NodeTransformer):
@@ -319,6 +332,7 @@ if self.home_requested and not peer_blocked:
                         'No frontier excluded; retry after 1 s when navigation data is fresh.',
                         'Rechecking routes on the next usable navigation update.')
         elif node.name == 'publish_frontiers':
+            set_frontier_minimum(node)
             for call in ast.walk(node):
                 if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
                         and call.func.id == 'display_groups'):
@@ -369,7 +383,7 @@ if self.reach_cache is None or not self.home_route_available(*self.reach_cache[1
             self.counts['choose'] += 1
             if len(node.value.args) >= 4 and self.use_retry_sites:
                 x, y = (ast.unparse(x) for x in node.value.args[2:4])
-                arg = ast.parse(f'self.cooperation.approaches.at({x}, {y})', mode='eval').body
+                arg = ast.parse(f'self.cooperation.retry_sites({x}, {y})', mode='eval').body
                 node.value.keywords.append(ast.keyword(arg='retry_sites', value=arg))
                 peer_route = ast.parse('self.cooperation.peer_route()', mode='eval').body
                 node.value.keywords.append(ast.keyword(arg='peer_route', value=peer_route))
@@ -385,7 +399,7 @@ if not peer_blocked and self.cooperation.approaches.needs_reposition(self.goal, 
 {name}, peer_reserved_all = self.cooperation.filter({name}, self.geometry)
 if peer_reserved_all:
     self.no_frontier_since = None
-    self.note("Waiting: peer reserved the remaining frontiers")
+    self.note("Waiting: peer reserved or still occupies the remaining frontiers")
     return
 ''') + [self.generic_visit(node)] + defer
         return self.generic_visit(node)
@@ -416,7 +430,11 @@ def patch_explorer(source):
         raise ValueError('Source explorer is already patched; use the unmodified single-robot source')
     patch = ExplorerPatch()
     for function in tree.body:
-        if not isinstance(function, ast.FunctionDef) or function.name != 'choose_goal':
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        if function.name == 'approach_mask':
+            set_frontier_minimum(function)
+        if function.name != 'choose_goal':
             continue
         # Keep the normal ordering until an actual navigation result fails.
         original = ast.unparse(function)

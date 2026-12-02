@@ -462,6 +462,11 @@ class PeerNode(Node):
             if paired:
                 if pose_ok(state["pose"]):
                     info.update(pose=compose(output["pose"], state["pose"]), radius=state["radius"])
+                marker = intent.get("blocked_approach") if isinstance(intent, dict) else None
+                if isinstance(marker, dict) and all(pose_ok(marker.get(key)) for key in ("at", "goal")):
+                    info["blocked_approach"] = {
+                        key: compose(output["pose"], marker[key]) for key in ("at", "goal")
+                    }
                 if intent and pose_ok(intent["goal"]):
                     info.update(goal=compose(output["pose"], intent["goal"]), kind=intent["kind"],
                                 peer_token=intent.get("token"))

@@ -2,6 +2,7 @@
 import ast
 import hashlib
 import importlib
+import json
 from concurrent.futures import Future
 import math
 import os
@@ -250,6 +251,30 @@ def main():
         with self.assertRaises(ValueError):
             patch_explorer('print("not the project explorer")')
 
+    def test_short_frontiers_are_removed_before_approaches_and_display(self):
+        source = Path(__file__).resolve().parent.parent/'wheel_ekf_demo/frontier_explorer.py'
+        tree = ast.parse(patch_explorer(source.read_text(encoding='utf-8')))
+        names = {'adjacent', 'large_frontiers', 'footprint_clear', 'approach_mask'}
+        functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        render = next(n for n in ast.walk(tree)
+                      if isinstance(n, ast.FunctionDef) and n.name == 'publish_frontiers')
+        boundary = next(n for n in render.body if isinstance(n, ast.Assign)
+                        and any(ast.unparse(t) == 'boundary' for t in n.targets))
+        grid = np.full((64, 84), 100, dtype=np.int8)
+        grid[12:46, 5:36] = grid[12:46, 41:76] = 0
+        grid[11, 10:19] = -1  # Nine adjoining frontier cells.
+        grid[11, 48:58] = -1  # Ten adjoining frontier cells.
+        env = dict(np=np, ndi=ndi, math=math)
+        exec(compile(ast.Module(body=functions, type_ignores=[]), '<explorer frontiers>', 'exec'), env)
+        for resolution in (0.02, 0.05):
+            with self.subTest(resolution=resolution):
+                env['self'] = types.SimpleNamespace(grid=grid, geometry=(resolution, 0., 0., 0.))
+                exec(compile(ast.Module(body=[boundary], type_ignores=[]), '<viewer frontiers>', 'exec'), env)
+                self.assertEqual(np.flatnonzero(env['boundary'][12]).tolist(), list(range(48, 58)))
+                approaches = env['approach_mask'](grid, resolution, 0.24)
+                self.assertFalse(approaches[:, :40].any())
+                self.assertTrue(approaches[:, 40:].any())
+
     def test_disconnected_frontiers_start_home_only_when_home_is_connected(self):
         shared = Path(__file__).resolve().parent.parent/'wheel_ekf_demo/frontier_explorer.py'
         tree = ast.parse(patch_explorer(shared.read_text(encoding='utf-8')))
@@ -322,7 +347,7 @@ def main():
         node.home_requested = False
         node.cooperation.filter = lambda mask, _: (np.zeros_like(mask), True)
         step(12.0)
-        self.assertEqual(status[-1], 'Waiting: peer reserved the remaining frontiers')
+        self.assertEqual(status[-1], 'Waiting: peer reserved or still occupies the remaining frontiers')
         self.assertIsNone(node.no_frontier_since)
         self.assertEqual(len(requests), 1)
 
@@ -551,6 +576,44 @@ class ReservationLifecycleTests(unittest.TestCase):
         self.coop.before_step(explorer)
         self.coop.before_step(explorer)
         self.assertEqual(cancels, [1])
+
+    def test_corner_oscillation_cancels_even_with_no_ownership_conflict(self):
+        position = types.SimpleNamespace(x=0.0, y=0.0)
+        pose = types.SimpleNamespace(transform=types.SimpleNamespace(translation=position))
+        cancellations = []
+        action = types.SimpleNamespace(
+            phase='nav_result', cancel_since=None, cost_revision=1, live_pose=lambda: pose,
+            _goal_handle=types.SimpleNamespace(cancel_goal_async=lambda: cancellations.append(True)))
+        self.coop.kind, self.coop.goal = 'explore', [1., 0., 0.]
+        self.coop.observe_path([(0., 0.), (0.4, 0.), (1., 0.)])
+        for i in range(40):
+            position.x = 0.0 if i % 2 == 0 else 0.25
+            with patch.object(self.hooks.time, 'monotonic', return_value=float(i)):
+                self.coop.before_step(action)
+        self.assertEqual(cancellations, [True])
+        self.assertEqual(action._cancel_reason, self.hooks.FRONTIER_STALLED)
+        self.coop.observe_result(action, False, 0, pose, action._cancel_reason)
+        self.coop.release()
+        self.assertEqual(self.coop.route_retry[0], (1., 0., 0.))
+        intent = json.loads(self.messages[-1].data)
+        self.assertIsNone(intent['goal'])
+        self.assertEqual(intent['blocked_approach']['goal'], [1., 0., 0.])
+        self.assertTrue(self.coop.approaches.blocked_nearby())
+
+    def test_handoff_respects_occupied_corner_after_old_goal_is_released(self):
+        self.receive(exploring=False)
+        marker = {'at': [0., 0., 0.], 'goal': [1.10, 0., 0.]}
+        self.coop.peer.update(kind=None, goal=None, pose=[0., 0., 0.], blocked_approach=marker)
+        geometry = (0.1, 0., -0.05, 0.)
+        approaches = np.zeros((1, 40), dtype=bool)
+        approaches[0, [11, 32]] = True
+        current, _ = self.coop.filter(approaches, geometry)
+        self.assertEqual(np.flatnonzero(current[0]).tolist(), [32])
+        # No time-based lock: as soon as the peer clears the failed approach,
+        # the exact same costmap can offer the corner again.
+        self.coop.peer['pose'] = [0., -0.75, 0.]
+        current, _ = self.coop.filter(approaches, geometry)
+        self.assertEqual(np.flatnonzero(current[0]).tolist(), [11, 32])
 
     def test_predictive_block_latches_outside_static_margin_until_one_robot_moves(self):
         self.receive()
