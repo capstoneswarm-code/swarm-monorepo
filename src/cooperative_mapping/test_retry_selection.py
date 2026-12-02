@@ -8,7 +8,7 @@ import numpy as np
 
 from hardware_startup import open_imu
 from retry_selection import ApproachHistory, open_area_goal, retry_penalty
-from wall_escape import SHORT_RETREAT_M, WallEscape, configure_escape_stop
+from wall_escape import SHORT_RETREAT_M, VERY_SHORT_RETREAT_M, WallEscape, configure_escape_stop
 
 
 class RetryTests(unittest.TestCase):
@@ -23,6 +23,9 @@ class RetryTests(unittest.TestCase):
         self.assertEqual((direction, distance), (-1, SHORT_RETREAT_M))
         self.assertEqual(goal[:2], (-SHORT_RETREAT_M, 0.0))
         escape.record(pose, direction, distance)
+        _, direction, distance = escape.choose(grid, geometry, pose, 0.14)
+        self.assertEqual((direction, distance), (-1, VERY_SHORT_RETREAT_M))
+        escape.record(pose, direction, distance)
         self.assertIsNone(escape.choose(grid, geometry, pose, 0.14))
         grid[:, 17] = 0
         self.assertLess(escape.choose(grid, geometry, pose, 0.14)[0][0], -SHORT_RETREAT_M)
@@ -36,6 +39,23 @@ class RetryTests(unittest.TestCase):
         grid[:, :26] = 0
         grid[30, 32] = 100  # intersects the hard footprint at the start
         self.assertIsNone(WallEscape().choose(grid, geometry, (0., 0., 0.), 0.14))
+
+    def test_live_chair_missing_from_map_allows_only_a_clear_retreat(self):
+        grid = np.zeros((60, 60), dtype=np.int8)
+        geometry = (0.05, -1.5, -1.5, 0.0)
+        pose = (0., 0., 0.)
+        escape = WallEscape()
+        self.assertIsNone(escape.choose(grid, geometry, pose, 0.14))
+        # Front chair clipped the stop zone; a rear obstacle blocks the long retreat.
+        scan = np.array([(0.19, 0.0), (-0.42, 0.0)])
+        goal, direction, distance = escape.choose(grid, geometry, pose, 0.14, scan=scan)
+        self.assertEqual((direction, distance), (-1, VERY_SHORT_RETREAT_M))
+        self.assertAlmostEqual(goal[0], -VERY_SHORT_RETREAT_M)
+        scan[1, 0] = -0.22
+        self.assertIsNone(escape.choose(grid, geometry, pose, 0.14, scan=scan))
+        scan[1, 0] = -0.80
+        scan[0, 0] = 0.15  # inside the hard body stop: no automatic motion
+        self.assertIsNone(escape.choose(grid, geometry, pose, 0.14, scan=scan))
 
     def test_stop_envelope_keeps_body_stop_and_mirrors_clearance(self):
         params = {'polygons': ['StopZone', 'FootprintApproach'],

@@ -521,6 +521,30 @@ class ReservationLifecycleTests(unittest.TestCase):
         self.coop.observe_result(explorer, True, 0, pose)
         self.assertFalse(self.coop.approaches.needs_reposition(close, 33))
 
+    def test_monitor_stop_waits_for_fresh_clearance_and_does_not_need_new_goal(self):
+        position = types.SimpleNamespace(x=0.0, y=0.0)
+        pose = types.SimpleNamespace(transform=types.SimpleNamespace(translation=position))
+        explorer = types.SimpleNamespace(
+            cost_revision=1, grid=np.zeros((60, 60), dtype=np.int8),
+            geometry=(0.05, -1.5, -1.5, 0.0))
+        self.coop.kind, self.coop.goal = 'explore', (1., 0., 0.)
+        self.coop.observe_result(explorer, False, 0, pose, 'repeated Collision Monitor stops')
+        self.coop.release()
+        with patch.object(self.hooks.time, 'monotonic', return_value=10.0):
+            choose = lambda: self.coop.choose_wall_escape(explorer, (0., 0., 0.), 0.14, 0)
+            self.assertIsNone(choose())
+            self.assertIn('fresh local scan', self.coop.wall_recovery_status)
+            self.coop.observe_wall_scan(np.array([(0.15, 0.)]), 9.70, 0.14)
+            self.assertIsNone(choose())
+            self.assertIn('no verified', self.coop.wall_recovery_status)
+            self.coop.observe_wall_scan(np.array([(0.50, 0.)]), 9.71, 0.14)
+            self.assertIsNone(choose())
+            self.assertIn('confirming', self.coop.wall_recovery_status)
+            self.coop.observe_wall_scan(np.array([(0.50, 0.)]), 9.99, 0.14)
+            self.assertIsNone(choose())
+            self.assertEqual(self.coop.wall_recovery_status, '')
+            self.assertIsNone(self.coop.wall_stop_at)
+
     def test_home_goal_does_not_yield_as_frontier(self):
         self.receive()
         self.coop.goal, self.coop.kind = [1, 0, 0], 'home'

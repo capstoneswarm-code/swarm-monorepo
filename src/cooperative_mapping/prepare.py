@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 import yaml
 
 from motion_policy import RETREAT_DISTANCE
-from wall_escape import RETREAT_SPEED, SHORT_RETREAT_M
+from wall_escape import RETREAT_SPEED, SHORT_RETREAT_M, VERY_SHORT_RETREAT_M
 
 
 ROLLING_VELOCITY_M_S = 0.14
@@ -65,10 +65,29 @@ def try_wall_escape(self, now, pose, start_cost):
         return False
     goal, direction, distance = move
     name = "forward" if direction > 0 else "reverse"
-    suffix = "_short" if distance < 0.4 else ""
+    suffix = "_very_short" if distance < 0.2 else "_short" if distance < 0.4 else ""
     tree = f"yield_{name}{suffix}_nav.xml"
     return self.begin_cooperative_reposition(
         now, goal, f"Moving {name} {distance:.2f} m to clear a nearby obstacle", tree)
+
+def on_recovery_scan(self, msg):
+    if self.cooperation.wall_stop_at is None:
+        return
+    from map_analysis import scan_points
+    stamp = Time.from_msg(msg.header.stamp)
+    age = (self.get_clock().now().nanoseconds-stamp.nanoseconds)*1e-9
+    if (not -0.05 <= age < 0.28 or len(msg.ranges)*abs(msg.angle_increment) < 5.5
+            or msg.range_min > args.radius+0.02):
+        return
+    try:
+        tf = self.tf.lookup_transform("base_link", msg.header.frame_id, stamp)
+        p, q = tf.transform.translation, tf.transform.rotation
+        points = scan_points(msg.ranges, msg.angle_min, msg.angle_increment,
+                             msg.range_min, msg.range_max, (p.x, p.y, p.z), (q.x, q.y, q.z, q.w))
+    except (TransformException, ValueError):
+        return
+    if len(points) >= 12:
+        self.cooperation.observe_wall_scan(np.asarray(points), time.monotonic()-max(age, 0.0), args.radius)
 
 def begin_cooperative_reposition(self, now, goal, reason, tree="reposition_nav.xml"):
     self.goal = goal
@@ -100,6 +119,13 @@ def begin_cooperative_reposition(self, now, goal, reason, tree="reposition_nav.x
             if i is None:
                 raise ValueError('Explorer.__init__ has no recognized timer assignment')
             node.body[i:i] = statements('self.cooperation = Cooperation(self)')
+            if self.use_retry_sites:
+                node.body[i+1:i+1] = statements('''
+from sensor_msgs.msg import LaserScan
+self.recovery_scan_sub = self.create_subscription(
+    LaserScan, "/scan", self.on_recovery_scan,
+    QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+''')
             self.counts['init'] += 1
             for call in ast.walk(node):
                 if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
@@ -127,8 +153,12 @@ peer_blocked = self.cooperation.needs_peer_yield((pos.x, pos.y, yaw), args.radiu
 if peer_blocked:
     if self.try_peer_pull_aside(now, (pos.x, pos.y, yaw), reachable):
         return
-if not peer_blocked and self.try_wall_escape(now, (pos.x, pos.y, yaw), start_cost):
-    return
+if not peer_blocked:
+    if self.try_wall_escape(now, (pos.x, pos.y, yaw), start_cost):
+        return
+    if self.cooperation.wall_recovery_status:
+        self.note(self.cooperation.wall_recovery_status)
+        return
 ''')
                     if home is not None:
                         node.body.remove(home)
@@ -425,7 +455,8 @@ def reposition_tree(source: Path, output: Path) -> None:
 
 def retreat_trees(folder: Path) -> None:
     """Use bounded straight Nav2 behaviors and their default collision checking."""
-    for distance, suffix in ((RETREAT_DISTANCE, ""), (SHORT_RETREAT_M, "_short")):
+    for distance, suffix in ((RETREAT_DISTANCE, ""), (SHORT_RETREAT_M, "_short"),
+                             (VERY_SHORT_RETREAT_M, "_very_short")):
         for forward in (True, False):
             root = ET.Element("root", BTCPP_format="4", main_tree_to_execute="MainTree")
             bt = ET.SubElement(root, "BehaviorTree", ID="MainTree")

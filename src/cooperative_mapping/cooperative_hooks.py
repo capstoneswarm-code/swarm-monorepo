@@ -17,10 +17,11 @@ from motion_policy import (
 )
 from retry_selection import ApproachHistory, open_area_goal, straight_retreat
 from route_priority import PeerRouteBlock
-from wall_escape import SHORT_RETREAT_M, WallEscape
+from wall_escape import SHORT_RETREAT_M, WallEscape, outer_stop_clear
 
 
 POSE_LOOKUP_GAP_S = 0.35
+WALL_SCAN_MAX_AGE_S = 0.40
 PEER_ROUTE_CANCELED = 'Peer blocks the current route; checking for a pull-aside'
 
 
@@ -46,6 +47,9 @@ class Cooperation:
         self.wall = WallEscape()
         self.wall_move = None
         self.wall_stop_at = None
+        self.wall_scan = None
+        self.wall_clear_since = None
+        self.wall_recovery_status = ''
         self.peer_blocked_since: float | None = None
         self.navigation_start = None
         self.no_motion_success = False
@@ -253,14 +257,49 @@ class Cooperation:
             self.reposition_start = robot
         return goal
 
+    def observe_wall_scan(self, points, received: float, radius: float) -> None:
+        if self.wall_scan is not None and received <= self.wall_scan[0]:
+            return
+        if self.wall_scan is None or received-self.wall_scan[0] >= WALL_SCAN_MAX_AGE_S:
+            self.wall_clear_since = None
+        self.wall_scan = received, points
+        if not outer_stop_clear(points, radius):
+            self.wall_clear_since = None
+        elif self.wall_clear_since is None:
+            self.wall_clear_since = received
+
+    def clear_wall_stop(self) -> None:
+        self.wall_stop_at = self.wall_scan = self.wall_clear_since = None
+        self.wall_recovery_status = ''
+        self.wall = WallEscape()
+
     def choose_wall_escape(self, explorer, pose: tuple, radius: float, start_cost: int | None):
+        self.wall_recovery_status = ''
         self.approaches.at(*pose[:2])
         if self.wall_stop_at is not None and math.dist(self.wall_stop_at, pose[:2]) >= 0.40:
-            self.wall_stop_at = None
+            self.clear_wall_stop()
+        scan = None
+        if self.wall_stop_at is not None:
+            self.wall_recovery_status = 'Collision Monitor stopped motion; waiting for a fresh local scan'
+            if self.wall_scan is None or time.monotonic()-self.wall_scan[0] >= WALL_SCAN_MAX_AGE_S:
+                return None
+            received, scan = self.wall_scan
+            if self.wall_clear_since is not None:
+                if received-self.wall_clear_since >= 0.20:
+                    blocked_goal = self.approaches.last_blocked_goal
+                    self.clear_wall_stop()
+                    self.approaches.reset()
+                    if blocked_goal is not None:
+                        self.approaches.anchor = pose[:2]
+                        self.approaches.sites.append(blocked_goal)
+                    return None
+                self.wall_recovery_status = 'Collision Monitor stopped motion; confirming clearance'
+                return None
+            self.wall_recovery_status = 'Collision Monitor stopped motion; no verified straight escape'
         if (start_cost != 253 and self.wall_stop_at is None
                 and not self.approaches.collision_count and not self.approaches.planner_failure_count):
             return None
-        move = self.wall.choose(explorer.grid, explorer.geometry, pose, radius)
+        move = self.wall.choose(explorer.grid, explorer.geometry, pose, radius, scan=scan)
         if move is not None:
             goal, direction, distance = move
             self.wall_move = pose, direction, distance
@@ -290,20 +329,25 @@ class Cooperation:
             peer = self.active_peer()
             if peer and peer.get('pose'):
                 self.route_block.remember(robot, peer['pose'], self.goal)
-        if cancel_reason == 'repeated Collision Monitor stops' and robot is not None:
-            self.wall_stop_at = robot
+        if cancel_reason == 'repeated Collision Monitor stops' and self.wall_stop_at is None:
+            self.wall_stop_at = robot or self.navigation_start
+            self.wall_scan = self.wall_clear_since = None
         if self.kind == 'escape' and self.wall_move is not None:
             origin, direction, distance = self.wall_move
             along = (0.0 if robot is None else direction*(
                 (robot[0]-origin[0])*math.cos(origin[2]) + (robot[1]-origin[1])*math.sin(origin[2])))
-            if along >= 0.12:
+            if along >= min(0.12, distance*0.8):
                 blocked_goal = self.approaches.last_blocked_goal
                 self.approaches.reset()
                 if blocked_goal is not None:
                     # Give a different frontier priority after escaping; keep all eligible.
                     self.approaches.anchor = robot
                     self.approaches.sites.append(blocked_goal)
-                self.wall_stop_at = None
+                if self.wall_stop_at is not None:
+                    # After a retreat, recheck around the new pose before
+                    # dispatching ordinary navigation, including on partial motion.
+                    self.wall_stop_at = robot
+                    self.wall_scan = self.wall_clear_since = None
             elif code not in (102, 202, 9002) and cancel_reason != 'Holding still for the peer pull-aside':
                 self.wall.record(origin, direction, distance)
                 self.no_motion_success = True

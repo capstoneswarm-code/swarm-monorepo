@@ -7,8 +7,31 @@ import numpy as np
 from motion_policy import RETREAT_DISTANCE
 
 SHORT_RETREAT_M = 0.25
+VERY_SHORT_RETREAT_M = 0.15
 RETREAT_SPEED = 0.15
 _HARD_PADDING = 0.02
+_OUTER_PADDING = 0.07
+
+
+def scan_clearance(points: np.ndarray) -> float:
+    """Nearest return in base_link; callers separately check scan freshness."""
+    return float(np.hypot(points[:, 0], points[:, 1]).min(initial=math.inf))
+
+
+def outer_stop_clear(points: np.ndarray, radius: float) -> bool:
+    return scan_clearance(points) > (radius+_OUTER_PADDING)/math.cos(math.pi/32)+0.01
+
+
+def scan_escape_clear(points: np.ndarray, radius: float, direction: int, distance: float) -> bool:
+    """Require a return-free swept stop envelope and increasing live clearance."""
+    x, y = direction*points[:, 0], points[:, 1]
+    front = distance + _OUTER_PADDING-_HARD_PADDING
+    dx = x-np.clip(x, 0.0, front)
+    envelope = (radius+_HARD_PADDING+1e-5)/math.cos(math.pi/32)
+    if np.any(np.hypot(dx, y) <= envelope):
+        return False
+    finish = np.hypot(x-distance, y).min(initial=math.inf)
+    return finish >= min(scan_clearance(points)+0.025, radius+_OUTER_PADDING+0.01)
 
 
 def _stop_polygon(radius: float, shift: float) -> str:
@@ -63,7 +86,7 @@ class WallEscape:
         self.used: set[tuple] = set()
 
     def choose(self, grid: np.ndarray, geometry: tuple, pose: tuple,
-               radius: float) -> tuple[tuple, int, float] | None:
+               radius: float, *, scan: np.ndarray | None = None) -> tuple[tuple, int, float] | None:
         if self.anchor is not None:
             angle = pose[2]-self.anchor[2]
             if (math.dist(pose[:2], self.anchor[:2]) >= 0.12
@@ -93,27 +116,33 @@ class WallEscape:
 
         start_clearance = clearance(u, v)
         floor = radius+_HARD_PADDING
-        if start_clearance < floor or start_clearance > radius+0.20:
+        if start_clearance < floor or (scan is None and start_clearance > radius+0.20):
             return None
+        # A distant mapped wall may get closer while escaping a nearby live
+        # obstacle that is missing from the map. Still require its full clearance.
+        map_margin = min(start_clearance, radius+0.20)-0.008
         better = []
         for direction in (1, -1):
-            for distance in (SHORT_RETREAT_M, RETREAT_DISTANCE):
+            for distance in (VERY_SHORT_RETREAT_M, SHORT_RETREAT_M, RETREAT_DISTANCE):
                 key = (direction, distance)
                 if key in self.used:
+                    continue
+                if scan is not None and not scan_escape_clear(scan, radius, direction, distance):
                     continue
                 steps = math.ceil(distance/min(resolution/4, 0.01))
                 du = direction*math.cos(heading-yaw)*distance
                 dv = direction*math.sin(heading-yaw)*distance
                 path = [clearance(u+du*i/steps, v+dv*i/steps) for i in range(steps+1)]
                 # Half a sample interval covers possible clearance dips between samples.
-                if (min(path) < max(floor + distance/(2*steps), start_clearance-0.008)
-                        or path[-1] < start_clearance+0.04):
+                if (min(path) < max(floor + distance/(2*steps), map_margin)
+                        or (scan is None and path[-1] < start_clearance+0.04)):
                     continue
-                better.append((min(path[-1], radius+0.32)-0.20*distance,
+                better.append((distance >= SHORT_RETREAT_M,
+                               min(path[-1], radius+0.32)-0.20*distance,
                                direction, distance))
         if not better:
             return None
-        _, direction, distance = max(better)
+        _, _, direction, distance = max(better)
         return ((x+direction*distance*math.cos(heading),
                  y+direction*distance*math.sin(heading), heading), direction, distance)
 
