@@ -250,6 +250,82 @@ def main():
         with self.assertRaises(ValueError):
             patch_explorer('print("not the project explorer")')
 
+    def test_disconnected_frontiers_start_home_only_when_home_is_connected(self):
+        shared = Path(__file__).resolve().parent.parent/'wheel_ekf_demo/frontier_explorer.py'
+        tree = ast.parse(patch_explorer(shared.read_text(encoding='utf-8')))
+        explorer = next(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == 'Explorer')
+        names = {'step', 'home_route_available', 'handle_no_reachable_frontier', 'no_frontier'}
+        explorer.body = [n for n in explorer.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        explorer.bases = []
+        grid_cell = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'grid_cell')
+        module = ast.Module(body=[grid_cell, explorer], type_ignores=[])
+        geometry = (1.0, 0.0, 0.0, 0.0)
+        costs = np.zeros((3, 5), dtype=np.uint8)
+
+        def connectivity(grid, *_):
+            labels, _ = ndi.label(grid < 253)
+            return labels == labels[1, 0], int(grid[1, 0])
+
+        env = dict(math=math, args=types.SimpleNamespace(radius=0.14), MAP_STALE_S=5.0,
+                   time=types.SimpleNamespace(monotonic=lambda: 0.0),
+                   costmap_reachability=connectivity,
+                   connected_candidates=lambda mask, geom, reachable, cgeom: mask & reachable)
+        exec(compile(module, '<cooperative explorer home policy>', 'exec'), env)
+        node = env['Explorer']()
+        node.grid, node.costs, node.geometry, node.cost_geometry = costs, costs, geometry, geometry
+        node.cost_revision = 1
+        node.reach_cache = None
+        node.home = (1.5, 1.5, 0.0)
+        node.future, node.no_frontier_since, node.next_goal = None, None, 0.0
+        node.mission_done = node.home_requested = False
+        node.excluded, node.rejected = [], []
+        node.nav_ready = lambda: True
+        node.live_pose = lambda: types.SimpleNamespace(transform=types.SimpleNamespace(
+            translation=types.SimpleNamespace(x=0.5, y=1.5),
+            rotation=types.SimpleNamespace(w=1., x=0., y=0., z=0.)))
+        node.cooperation = types.SimpleNamespace(
+            before_step=lambda _: None, dispatch_allowed=lambda: True,
+            peer_pulling_aside=lambda: False, needs_peer_yield=lambda *_: False,
+            wall_stop_at=None, wall_recovery_status='', peer_exploring=lambda: True)
+        node.try_alternate_route = node.try_wall_escape = node.try_local_reposition = lambda *_: False
+        node.try_nearby_escape = lambda *_: None
+        status, requests = [], []
+        node.note = status.append
+        node.start_home = lambda _, x, y: requests.append((x, y))
+        frontier = np.zeros_like(costs, dtype=bool)
+        frontier[1, 4] = True
+        node.candidates = lambda: frontier
+
+        def step(now):
+            env['time'].monotonic = lambda: now
+            node.map_received = node.cost_received = now
+            node.step()
+
+        costs[:, 2] = 254
+        step(0.0)
+        step(9.0)
+        self.assertEqual(requests, [])
+        self.assertIn('waiting before returning home', status[-1])
+        step(10.0)
+        self.assertEqual(requests, [(0.5, 1.5)])
+        self.assertTrue(node.home_requested)
+
+        costs[:, 1] = 254
+        node.cost_revision += 1
+        step(11.0)
+        self.assertEqual(len(requests), 1)
+        self.assertIn('No reachable frontier or return-home route', status[-1])
+
+        # Merely reserving all connected frontiers still does not end exploration.
+        costs[:] = 0
+        node.cost_revision += 1
+        node.home_requested = False
+        node.cooperation.filter = lambda mask, _: (np.zeros_like(mask), True)
+        step(12.0)
+        self.assertEqual(status[-1], 'Waiting: peer reserved the remaining frontiers')
+        self.assertIsNone(node.no_frontier_since)
+        self.assertEqual(len(requests), 1)
+
     def test_runtime_copy_does_not_change_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -317,6 +393,13 @@ bt_navigator:
             self.assertFalse((folder/'hardware.yaml').exists())
             self.assertIn('/swarm/merged_map', (folder/'nav2_params_swarm1.yaml').read_text())
             self.assertIn('/swarm/checked_cmd_vel', (folder/'nav2_params_swarm1.yaml').read_text())
+            import yaml
+            prepared = yaml.safe_load((folder/'nav2_params_swarm1.yaml').read_text())
+            smoother = prepared['velocity_smoother']['ros__parameters']
+            controllers = prepared['controller_server']['ros__parameters']
+            self.assertEqual(smoother['max_velocity'][0], 0.5)
+            self.assertEqual(controllers['FollowPath']['desired_linear_vel'], 0.5)
+            self.assertEqual(controllers['RepositionFollowPath']['desired_linear_vel'], 0.18)
             self.assertIn(str(folder/'manual_nav.xml'), (folder/'nav2_params_swarm1.yaml').read_text())
             self.assertIn('/swarm/merged_map', (folder/'web_map.py').read_text())
             backup = (folder/'exploration_nav.xml').read_text()

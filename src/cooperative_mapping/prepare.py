@@ -72,6 +72,29 @@ def try_nearby_escape(self, now, pose, reachable, start_cost):
     self.note(self.cooperation.wall_recovery_status)
     return True
 
+def home_route_available(self, reachable, start_cost):
+    # The reachability grid always seeds the robot's cell, even if occupied.
+    if self.home is None or reachable is None or start_cost is None or start_cost >= 253:
+        return False
+    row, col = grid_cell(*self.home[:2], self.cost_geometry)
+    height, width = reachable.shape
+    return (0 <= row < height and 0 <= col < width and bool(reachable[row, col]))
+
+def handle_no_reachable_frontier(self, now, pose, reachable, start_cost, approach_count):
+    if self.home_route_available(reachable, start_cost):
+        if self.home_requested:
+            self.start_home(now, *pose[:2])
+        else:
+            self.no_frontier(now, *pose[:2], disconnected=bool(approach_count))
+        return
+    self.no_frontier_since = None
+    if self.try_local_reposition(now, pose, reachable, start_cost):
+        return
+    if start_cost == 253:
+        self.try_nearby_escape(now, pose, reachable, start_cost)
+        return
+    self.note(f"No reachable frontier or return-home route (start cell cost {start_cost}); holding")
+
 def begin_wall_escape(self, now, move):
     goal, direction, distance = move
     name = "forward" if direction > 0 else "reverse"
@@ -233,8 +256,6 @@ if not peer_blocked:
 ''')
                     if home is not None:
                         node.body.remove(home)
-                        home.test = ast.parse('self.home_requested and not peer_blocked', mode='eval').body
-                        recovery.append(home)
                         i -= 1
                     node.body[i:i] = recovery
                     break
@@ -252,16 +273,15 @@ if peer_blocked:
         self.note("Peer blocks the route; no alternate outward approach is reachable")
         return
 if not mask.any():
-    if self.try_local_reposition(now, (pos.x, pos.y, yaw), reachable, start_cost):
-        return
-    approach_count = int(self.candidates().sum())
-    if approach_count:
-        if start_cost == 253:
-            self.note("No reachable frontier: the global costmap puts the robot inside the inflated obstacle footprint (253)")
-        else:
-            self.note(f"No reachable frontier: {approach_count} approach cells disconnected in the global costmap "
-                      f"(start cell cost {start_cost})")
-        return
+    self.handle_no_reachable_frontier(now, (pos.x, pos.y, yaw), reachable, start_cost,
+                                     int(self.candidates().sum()))
+    return
+if self.home_requested and not peer_blocked:
+    if self.home_route_available(reachable, start_cost):
+        self.start_home(now, pos.x, pos.y)
+    else:
+        self.handle_no_reachable_frontier(now, (pos.x, pos.y, yaw), reachable, start_cost, 0)
+    return
 ''')
                     break
             for item in ast.walk(node):
@@ -315,10 +335,25 @@ if not mask.any():
                         'now + (0.1 if self.cooperation.route_retry else 10.0)', mode='eval').body
             self.counts['finish'] += 1
         elif node.name == 'no_frontier':
+            node.args.kwonlyargs.append(ast.arg(arg='disconnected'))
+            node.args.kw_defaults.append(ast.Constant(False))
             node.body[0:0] = statements('''
-if self.cooperation.peer_exploring():
+if not disconnected and not self.home_requested and self.cooperation.peer_exploring():
     self.no_frontier_since = None
     self.note("No usable frontier approach for this robot; peer has an active reservation")
+    return
+''')
+            for item in ast.walk(node):
+                if (isinstance(item, ast.Call)
+                        and item.args and isinstance(item.args[0], ast.Constant)
+                        and item.args[0].value == "No eligible frontier; waiting before returning home"):
+                    item.args[0] = ast.parse(
+                        '("No reachable frontier; waiting before returning home" if disconnected '
+                        'else "No eligible frontier; waiting before returning home")', mode='eval').body
+        elif node.name == 'start_home' and self.use_retry_sites:
+            node.body[0:0] = statements('''
+if self.reach_cache is None or not self.home_route_available(*self.reach_cache[1:]):
+    self.note("No connected route to the saved home pose; holding")
     return
 ''')
         return node
@@ -692,10 +727,7 @@ def prepare(root: Path | str, robot: str) -> Path:
             or '/scan' != monitor['scan'].get('topic')):
         raise ValueError('Expected enabled, stamped LiDAR Collision Monitor in the single-robot profile')
     monitor['cmd_vel_out_topic'] = '/swarm/checked_cmd_vel'
-    # First two-robot runs use a modest cooperative cruise cap, independent of
-    # the wheel calibration and of the normal single-robot speed.
     smoothing = config['velocity_smoother']['ros__parameters']
-    # smoothing['max_velocity'][0] = min(0.35, smoothing['max_velocity'][0])
     server = config['controller_server']['ros__parameters']
     # Give the Pi time for the control cycle alongside scan matching and TF.
     server['controller_frequency'] = min(10.0, server.get('controller_frequency', 20.0))
