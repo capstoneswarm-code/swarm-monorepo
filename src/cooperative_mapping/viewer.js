@@ -203,6 +203,7 @@ function displayRobot(robot, alignment) {
 async function render(data) {
   lastView = data;
   const {shared, local, remote, grids} = data;
+  document.querySelector("#archive").hidden = !data.has_archive;
   const diag = data.registration ?? {};
   const checks = [];
   if (diag.feature_input) checks.push(diag.feature_input);
@@ -211,7 +212,7 @@ async function render(data) {
   if (Number.isFinite(diag.overlap_fraction)) checks.push((100*diag.overlap_fraction).toFixed(1)+"% known overlap"+(diag.min_overlap ? " / "+Math.round(100*diag.min_overlap)+"% minimum" : ""));
   if (Number.isFinite(diag.wall_agreement)) checks.push((100*diag.wall_agreement).toFixed(1)+"% wall agreement"+(diag.min_wall_agreement ? " / "+Math.round(100*diag.min_wall_agreement)+"% minimum" : ""));
   document.querySelector("#registration").textContent = [diag.reason, ...checks].filter(Boolean).join(" · ");
-  const signature = [Boolean(shared),local.run_id,remote.run_id].join("/");
+  const signature = [Boolean(shared),Boolean(data.archived),local.run_id,remote.run_id].join("/");
   if (signature !== viewSignature) {
     viewSignature = signature;
     maps.replaceChildren();
@@ -219,7 +220,7 @@ async function render(data) {
   }
   status.textContent = data.mode;
   maps.classList.toggle("shared", Boolean(shared));
-  const items = shared ? [["shared","Shared map",[displayRobot(local),displayRobot(remote,shared)]]]
+  const items = shared ? [["shared",data.archived ? "Last shared map · offline" : "Shared map",[displayRobot(local),displayRobot(remote,shared)]]]
     : [local,remote].sort((a,b) => a.robot.localeCompare(b.robot))
       .map(r => [r.robot,r.robot+" · local map",[displayRobot(r)]]);
   for (const [key,label,robots] of items) {
@@ -283,7 +284,15 @@ async function poll() {
     const latest = await response.json();
     await render(latest);
   } catch {
-    status.textContent = "Viewer connection interrupted · displayed map may be stale";
+    if (lastView?.shared && !lastView.archived) {
+      await render({...lastView, archived:true,
+        local:{...lastView.local,online:false},
+        remote:{...lastView.remote,online:false},
+        mode:"Viewer offline · showing last shared map"}).catch(()=>{});
+    }
+    status.textContent = lastView?.shared
+      ? "Viewer offline · showing last shared map"
+      : "Viewer connection interrupted · displayed map may be stale";
   } finally {
     setTimeout(poll,550);
   }

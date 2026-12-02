@@ -43,12 +43,12 @@ supervise the first run and confirm the displayed alignment before relying on it
 ## Install
 
 1. Stop the old cooperative or standalone launches on both Pis.
-2. Copy `cooperative_mapping_v9.zip` into `~/Downloads` on **both** Pis.
+2. Copy `cooperative_mapping_v10.zip` into `~/Downloads` on **both** Pis.
 3. On each Pi:
 
 ```bash
 cd ~/Documents/swarm-mono
-python3 -m zipfile -e ~/Downloads/cooperative_mapping_v9.zip src/
+python3 -m zipfile -e ~/Downloads/cooperative_mapping_v10.zip src/
 sudo apt install python3-opencv python3-scipy python3-numpy python3-yaml openssh-client
 python3 -m unittest discover -s src/cooperative_mapping -v
 ```
@@ -106,8 +106,9 @@ serves the page; no separate viewer process or second browser tunnel is needed.
 The same page shows both local maps before alignment, then one shared map
 with both robots' trails and goals. Goal markers are reservations. The
 viewer also shows peer holds and the count of accepted reciprocal constraints.
-If alignment is lost, it shows two local maps again and marks a missing peer
-offline. Stale peer positions are not drawn as live robots.
+If live alignment is lost during the same run, it keeps the last verified
+shared map on screen and marks it offline. Stale peer positions are not drawn
+as live robots.
 
 Each map has an **Inspect** link. It opens the same distance and connected-area
 tools as the solo viewer, with snapshot import/export and a portable ZIP of the
@@ -206,3 +207,16 @@ guard confirms that it is holding and the odometry reports it has stopped.
 The maneuver must increase separation, respects the peer reservation, and
 still uses LiDAR collision checks. If both ask to yield at once, swarm2 has
 priority. This maneuver does not route either robot home.
+
+Once a live shared map is verified, each Pi keeps its last shared view. If
+the peer stops during that run, the viewer labels the shared view offline
+instead of splitting it. After restarting, open **Last shared map** to
+inspect or export the previous run while the new run builds local maps again.
+The archive is display-only: robots still need a fresh live alignment for
+cooperative motion, and it is never used as a navigation map or pose seed.
+
+Repeated planner no-path failures near the same pose can also trigger a
+nearby reposition attempt, even if the costmap refreshes. It must still
+have a Nav2 route and pass collision checks. When no frontier is reachable,
+the explorer distinguishes disconnected approach cells from an empty
+frontier set; known free floor alone is not a frontier.

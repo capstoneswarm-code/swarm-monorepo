@@ -30,14 +30,28 @@ def try_peer_pull_aside(self, now, pos, reachable):
         self, (pos.x, pos.y), args.radius, reachable, connected_candidates)
     if goal is None:
         return False
+    return self.begin_cooperative_reposition(now, goal, "Pulling aside locally; waiting for the peer to stop")
+
+def try_local_reposition(self, now, pos, reachable):
+    robot = (pos.x, pos.y)
+    self.cooperation.approaches.at(*robot)
+    if not self.cooperation.approaches.blocked_nearby():
+        return False
+    goal = self.cooperation.choose_open_area(self, robot, args.radius, reachable, connected_candidates)
+    if goal is None:
+        self.note("No safe route to a nearby reposition target; holding")
+        return True
+    return self.begin_cooperative_reposition(now, goal, "Repositioning after repeated navigation failures")
+
+def begin_cooperative_reposition(self, now, goal, reason):
     self.goal = goal
     self.no_frontier_since = None
     request = NavigateToPose.Goal()
     request.pose = self.pose()
     request.behavior_tree = str(Path(__file__).with_name("reposition_nav.xml"))
     self.goal_budget_s = 20.0
-    self.status_pub.publish(String(data="Pulling aside locally for peer"))
-    self.get_logger().info("Pulling aside locally; waiting for the peer to stop")
+    self.status_pub.publish(String(data=reason))
+    self.get_logger().info(reason)
     self.goal_pub.publish(request.pose)
     self._cancel_reason = ""
     self.stop_window.start_goal(now)
@@ -77,9 +91,23 @@ if self.future is None and not self.cooperation.dispatch_allowed():
                 if (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Call)
                         and isinstance(statement.value.func, ast.Name)
                         and statement.value.func.id == 'connected_candidates'):
-                    node.body[i+1:i+1] = statements(
-                        'if not mask.any() and self.try_peer_pull_aside(now, pos, reachable):\n    return')
+                    node.body[i+1:i+1] = statements('''
+if not mask.any():
+    if self.try_peer_pull_aside(now, pos, reachable):
+        return
+    if self.try_local_reposition(now, pos, reachable):
+        return
+    approach_count = int(self.candidates().sum())
+    if approach_count:
+        self.note(f"No reachable frontier: {approach_count} approach cells disconnected in the global costmap "
+                  f"(start cell cost {start_cost})")
+        return
+''')
                     break
+            for item in ast.walk(node):
+                if isinstance(item, ast.Constant) and item.value == "Waiting for active Nav2":
+                    item.value = "Checking Nav2 readiness"
+
             self.counts['step'] += 1
         elif node.name == 'advance':
             for block in ast.walk(node):
@@ -112,7 +140,7 @@ if self.future is None and not self.cooperation.dispatch_allowed():
             node.body[0:0] = statements('''
 if self.cooperation.peer_exploring():
     self.no_frontier_since = None
-    self.note("Waiting: peer is still exploring")
+    self.note("No usable frontier approach for this robot; peer has an active reservation")
     return
 ''')
         return node

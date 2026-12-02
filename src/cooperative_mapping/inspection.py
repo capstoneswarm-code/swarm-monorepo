@@ -65,7 +65,7 @@ class Inspector:
     def get(self, url):
         parsed = urlsplit(url)
         _, _, key, route = parsed.path.split("/", 3)
-        if key not in ("swarm1", "swarm2", "shared"):
+        if key not in ("swarm1", "swarm2", "shared", "last-shared"):
             raise ValueError("Unknown map")
         if route == "":
             return self.page.encode(), "text/html; charset=utf-8", None

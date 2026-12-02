@@ -431,7 +431,7 @@ class ReservationLifecycleTests(unittest.TestCase):
         self.coop.goal = blocked
         self.coop.observe_result(explorer, False, 106, pose)
         self.assertTrue(self.coop.approaches.needs_reposition(close, 32))
-        self.assertEqual(self.coop.approaches.last_collision_goal, tuple(blocked[:2]))
+        self.assertEqual(self.coop.approaches.last_blocked_goal, tuple(blocked[:2]))
 
         # Actual progress following a later successful run clears the trigger.
         position.y += 0.45

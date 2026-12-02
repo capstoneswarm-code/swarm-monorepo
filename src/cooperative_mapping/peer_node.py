@@ -25,6 +25,7 @@ from core import Grid, MAX_BODY, SEPARATION, agreement, inverse, merge, near_tra
 from distributed import ScanMatcher, compose, consensus
 from diagnostics import Diagnostics
 from inspection import Inspector, pose_state
+from map_archive import SharedArchive
 from route_priority import remaining_route
 
 PROTOCOL = 2
@@ -85,11 +86,13 @@ class PeerNode(Node):
         self.create_timer(0.10, self.publish_state)
         self.create_timer(0.75, self.publish_map)
         self.debug = Diagnostics(self)
+        archive_path = Path(__file__).with_name("runtime") / self.robot / "last_shared.json"
+        self.archive = SharedArchive(archive_path)
         self.inspector = Inspector(self)
         self.http = ThreadingHTTPServer(("127.0.0.1", port), self.handler())
         self.threads = [threading.Thread(target=f, daemon=True) for f in (
             self.http.serve_forever, self.state_loop, self.map_loop, self.debug_loop,
-            self.registration_loop)]
+            self.registration_loop, self.archive_loop)]
         for thread in self.threads:
             thread.start()
 
@@ -458,6 +461,8 @@ class PeerNode(Node):
                 mode = "Solo mapping · searching for distinctive overlap"
             else:
                 mode = "Solo mapping · waiting for peer"
+            if paired:
+                self.archive.remember(output, self.run_id, state["run_id"])
         self.peer_pub.publish(String(data=json_bytes(info).decode()))
         if mode != self.mode:
             self.mode = mode
@@ -490,14 +495,34 @@ class PeerNode(Node):
         online = bool(remote and now-self.peer_at < POSE_TTL)
         debug = self.cached_debug(now) if online else {}
         registration = self.registration if self.owner or paired else debug.get("registration", self.registration)
+        archive = self.archive.for_session(self.run_id, remote["run_id"] if remote else None)
+        display = self.output if paired else archive
+        peer = {**remote, "online": online, "debug": debug} if remote else dict(robot=self.peer, online=False)
+        if display and not paired:
+            # Preserve the shared picture and trails, but hide live overlays
+            # until both robots agree on a fresh shared frame.
+            local["online"] = peer["online"] = False
         return dict(
-            mode=self.mode, local=local, registration=registration,
-            remote={**remote, "online": online, "debug": debug} if remote else dict(robot=self.peer, online=False),
-            grids={self.robot: None if paired else self.packet,
-                   self.peer: cached[1] if cached and not paired else None,
-                   "shared": self.output["packet"] if paired else None},
-            shared=self.output["pose"] if paired else None,
+            mode=self.mode if not (archive and not paired) else
+                "Last verified shared map · live alignment unavailable",
+            local=local, remote=peer, registration=registration,
+            archived=bool(archive and not paired),
+            has_archive=self.archive.latest is not None,
+            grids={self.robot: None if display else self.packet,
+                   self.peer: cached[1] if cached and not display else None,
+                   "shared": display["packet"] if display else None},
+            shared=display["pose"] if display else None,
         )
+
+    def archive_loop(self) -> None:
+        while not self.stop.wait(8.0):
+            self.flush_archive()
+
+    def flush_archive(self) -> None:
+        try:
+            self.archive.flush()
+        except (OSError, ValueError) as error:
+            self.get_logger().warn(f"Could not save last shared map: {error}", throttle_duration_sec=15.0)
 
     def debug_state(self) -> dict:
         debug = self.debug.state()
@@ -532,8 +557,18 @@ class PeerNode(Node):
             local = self.state()
             remote = self.remote if self.remote and now-self.peer_at < POSE_TTL else None
             cached = self.remote_map
+            paired = self.paired(now)
+            if key == "last-shared" or (key == "shared" and not paired):
+                archive = (self.archive.latest if key == "last-shared" else
+                           self.archive.for_session(self.run_id, self.remote["run_id"] if self.remote else None))
+                grid = archive["grid"] if archive else None
+                version = archive["packet"]["revision"] if archive else None
+                return grid, version, dict(version=version, radius=self.radius,
+                    run_id=archive["run_id"] if archive else "", viewer_id=f"archive/{key}",
+                    status=f"Recorded shared map · {archive['captured']}" if archive else
+                           "No verified shared map has been recorded yet"), None
             if key == "shared":
-                output = self.output if self.paired(now) else None
+                output = self.output
                 grid, packet = (output["grid"], output["packet"]) if output else (None, None)
                 robot, debug = local, self.debug_state()
                 state = pose_state(robot, debug)
@@ -565,6 +600,7 @@ class PeerNode(Node):
         self.http.server_close()
         for thread in self.threads:
             thread.join(timeout=2.0)
+        self.flush_archive()
 
 
 def main() -> None:

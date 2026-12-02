@@ -165,7 +165,7 @@ class Cooperation:
             connected = connected_candidates(mask, geometry, reachable, explorer.cost_geometry)
             return self.filter(connected, geometry)[0]
 
-        blocked_direction = self.approaches.last_collision_goal or explorer.goal
+        blocked_direction = self.approaches.last_blocked_goal or explorer.goal
         goal = open_area_goal(explorer.grid, explorer.geometry, robot, radius, blocked_direction,
                               tuple(self.reposition_visited), allowed)
         if goal is not None:
@@ -204,7 +204,7 @@ class Cooperation:
             self.approaches.failed(robot, tuple(self.goal[:2]), explorer.cost_revision)
         elif code in (105, 106, 208):
             self.approaches.failed(robot, tuple(self.goal[:2]), explorer.cost_revision,
-                                   collision=code == 106)
+                                   collision=code == 106, planner_failure=code == 208)
             self.node.get_logger().info(
                 'Navigation rejected this approach; prefer another path on the next selection')
 

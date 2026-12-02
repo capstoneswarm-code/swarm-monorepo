@@ -12,21 +12,23 @@ class ApproachHistory:
         self.sites = []
         self.last_grid_failure = None
         self.collision_count = 0
-        self.last_collision_goal = None
+        self.planner_failure_count = 0
+        self.last_blocked_goal = None
 
     def reset(self) -> None:
         self.anchor = None
         self.sites.clear()
         self.last_grid_failure = None
         self.collision_count = 0
-        self.last_collision_goal = None
+        self.planner_failure_count = 0
+        self.last_blocked_goal = None
 
     def at(self, x: float, y: float) -> tuple:
         if self.anchor and math.dist(self.anchor, (x, y)) >= 0.40:
             self.reset()
         return tuple(self.sites)
 
-    def failed(self, robot: tuple, goal: tuple, revision: int, *, collision=False) -> None:
+    def failed(self, robot: tuple, goal: tuple, revision: int, *, collision=False, planner_failure=False) -> None:
         self.at(*robot)
         if self.anchor is None:
             self.anchor = robot
@@ -36,11 +38,17 @@ class ApproachHistory:
         self.last_grid_failure = goal, revision
         if collision:
             self.collision_count += 1
-            self.last_collision_goal = goal
+        if planner_failure:
+            self.planner_failure_count += 1
+        if collision or planner_failure:
+            self.last_blocked_goal = goal
+
+    def blocked_nearby(self) -> bool:
+        return self.collision_count + self.planner_failure_count >= 2
 
     def needs_reposition(self, goal: tuple | None, revision: int) -> bool:
         return goal is not None and (
-            self.collision_count >= 2 or self.repeats_failed_approach(goal, revision)
+            self.blocked_nearby() or self.repeats_failed_approach(goal, revision)
         )
 
     def repeats_failed_approach(self, goal: tuple | None, revision: int) -> bool:

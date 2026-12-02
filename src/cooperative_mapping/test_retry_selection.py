@@ -23,6 +23,19 @@ class RetryTests(unittest.TestCase):
         self.assertFalse(history.repeats_failed_approach((2.0, 1.0, 0.0), 30))
         self.assertFalse(history.at(2.0, 0.41))
 
+    def test_repeated_no_path_triggers_reposition_across_costmap_updates(self):
+        history = ApproachHistory()
+        robot = (3.14, 2.35)
+        target = (-0.83, -0.27, 0.0)
+        history.failed(robot, target[:2], 301, planner_failure=True)
+        self.assertFalse(history.needs_reposition(target, 302))
+        history.failed(robot, target[:2], 302, planner_failure=True)
+        self.assertTrue(history.needs_reposition(target, 303))
+        self.assertEqual(history.last_blocked_goal, target[:2])
+        self.assertTrue(history.blocked_nearby())
+        history.at(3.14, 2.85)
+        self.assertFalse(history.blocked_nearby())
+
     def test_open_area_uses_only_known_clear_and_connected_space(self):
         import math
 
