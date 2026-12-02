@@ -26,6 +26,14 @@ class SharedArchive:
             if not all(isinstance(payload[k], str) for k in ("run_id", "peer_run_id", "captured")):
                 raise ValueError("Invalid archive metadata")
             self.latest = dict(payload, grid=Grid.unpack(payload["packet"]))
+            if "votes" in payload:
+                try:
+                    votes = Grid.unpack(payload["votes"])
+                    grid = self.latest["grid"]
+                    if votes.data.shape != grid.data.shape or votes.geometry != grid.geometry:
+                        self.latest.pop("votes", None)
+                except (ValueError, TypeError, KeyError):
+                    self.latest.pop("votes", None)
             self.saved_key = self.key(self.latest)
         except (OSError, ValueError, TypeError, KeyError):
             pass  # A missing/corrupt display archive never affects live SLAM.
@@ -33,12 +41,14 @@ class SharedArchive:
     @staticmethod
     def key(snapshot: dict) -> tuple:
         return (snapshot["run_id"], snapshot["peer_run_id"], snapshot["packet"]["revision"],
-                tuple(snapshot["pose"]))
+                tuple(snapshot["pose"]), (snapshot.get("votes") or {}).get("revision"))
 
     def remember(self, output: dict, run_id: str, peer_run_id: str) -> None:
         latest = dict(run_id=run_id, peer_run_id=peer_run_id,
                       packet=output["packet"], grid=output["grid"], pose=output["pose"],
                       captured=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        if output.get("votes"):
+            latest["votes"] = output["votes"]
         if self.latest is None or self.key(self.latest) != self.key(latest):
             self.latest = latest
 

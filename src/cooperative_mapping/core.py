@@ -307,7 +307,7 @@ def register(target: Grid, source: Grid, report: dict | None = None) -> tuple | 
     return None
 
 
-def merge(target, source, pose):
+def merge(target, source, pose, *, with_votes: bool = False):
     """Recompose from two RAW snapshots; never accumulate merged grids.
 
     Known beats unknown; occupied beats free. Conflicting probabilities use max.
@@ -325,19 +325,28 @@ def merge(target, source, pose):
     if h*w > MAX_CELLS:
         raise ValueError('Merged map too large; alignment may be wrong')
     output = np.full((h, w), -1, dtype=np.int8)
+    votes = np.zeros((h, w), dtype=np.int8) if with_votes else None
     # Inverse sampling fills rotated cells without forward-splat holes.
     for first in range(0, h, 128):
         rr, cc = np.mgrid[first:min(h, first+128), :w]
         xy = np.column_stack((lo[0]+(cc.ravel()+0.5)*res, lo[1]+(rr.ravel()+0.5)*res))
         block = np.full(len(xy), -1, dtype=np.int8)
-        for g, p in ((target, (0, 0, 0)), (source, inverse(pose))):
+        if votes is not None:
+            block_votes = np.zeros(len(xy), dtype=np.int8)
+        for g, p, bit in ((target, (0, 0, 0), 1), (source, inverse(pose), 2)):
             cells = g.cells(transform(xy, p))
             valid = ((cells[:, 0] >= 0) & (cells[:, 1] >= 0)
                      & (cells[:, 0] < g.data.shape[0]) & (cells[:, 1] < g.data.shape[1]))
             j = np.flatnonzero(valid)
-            block[j] = np.maximum(block[j], g.data[cells[j, 0], cells[j, 1]])
+            sampled = g.data[cells[j, 0], cells[j, 1]]
+            block[j] = np.maximum(block[j], sampled)
+            if votes is not None:
+                block_votes[j[sampled >= 65]] |= bit
         output[first:first+rr.shape[0]] = block.reshape(rr.shape)
-    return Grid(output, float(res), float(lo[0]), float(lo[1]))
+        if votes is not None:
+            votes[first:first+rr.shape[0]] = block_votes.reshape(rr.shape)
+    grid = Grid(output, float(res), float(lo[0]), float(lo[1]))
+    return (grid, Grid(votes, *grid.geometry)) if votes is not None else grid
 
 
 def separation_mask(mask, geometry, peer_goal, distance=SEPARATION):

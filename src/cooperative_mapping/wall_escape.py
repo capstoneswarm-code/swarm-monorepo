@@ -13,6 +13,10 @@ _HARD_PADDING = 0.02
 _OUTER_PADDING = 0.07
 
 
+def body_stop_radius(radius: float) -> float:
+    return radius + _HARD_PADDING
+
+
 def scan_clearance(points: np.ndarray) -> float:
     """Nearest return in base_link; callers separately check scan freshness."""
     return float(np.hypot(points[:, 0], points[:, 1]).min(initial=math.inf))
@@ -73,7 +77,7 @@ def configure_escape_stop(config: dict, radius: float) -> None:
     params = config['collision_monitor']['ros__parameters']
     zone = params['StopZone']
     outer = zone.pop('radius')
-    hard = radius + _HARD_PADDING
+    hard = body_stop_radius(radius)
     if hard >= outer or zone.get('type') != 'circle' or zone.get('action_type') != 'stop':
         raise ValueError('Unexpected circular stop zone in cooperative navigation')
     params['BodyStop'] = {'type': 'circle', 'action_type': 'stop',

@@ -18,6 +18,8 @@ import numpy as np
 from scipy import ndimage as ndi
 
 from core import Grid, agreement, inverse, merge, must_yield, register, separation_mask, transform, validate_fit, wall_features
+from map_clearance import observed_free_cells, peer_only_body_cells, scan_corroborates_clearance
+from peer_scan import peer_returns
 from prepare import patch_explorer, prepare
 
 
@@ -54,6 +56,54 @@ HAS_SIFT = importlib.util.find_spec("cv2") is not None
 
 
 class CoreTests(unittest.TestCase):
+    def test_occupied_votes_keep_source_identity_and_nav_conservative(self):
+        local = Grid(np.array([[100, 100, 0, -1, 100]], dtype=np.int8), 0.05, 0.0, 0.0)
+        peer = Grid(np.array([[100, 0, 100, 100, -1]], dtype=np.int8), 0.05, 0.0, 0.0)
+        conservative, votes = merge(local, peer, (0., 0., 0.), with_votes=True)
+        np.testing.assert_array_equal(votes.data, [[3, 1, 2, 2, 1]])
+        np.testing.assert_array_equal(conservative.data, [[100, 100, 100, 100, 100]])
+        np.testing.assert_array_equal(Grid.unpack(votes.packet()).data, votes.data)
+
+    def test_home_rays_require_visibility_through_the_full_cell(self):
+        cell = np.array([[[0.975, -0.025], [0.975, 0.025], [1.025, -0.025], [1.025, 0.025]]])
+        ranges = np.full(360, 2.0)
+        check = lambda scan: observed_free_cells(cell, scan, -math.pi, math.tau/360, 0.10, 12.)[0]
+        self.assertTrue(check(ranges))
+        ranges[180] = 0.98
+        self.assertFalse(check(ranges))
+        ranges[180] = np.inf
+        self.assertFalse(check(ranges))
+
+    def test_mapping_filters_peer_surface_but_keeps_wall_and_nearer_obstacle(self):
+        # Across five bearings through the silhouette, two neighboring
+        # returns come from separate real obstacles.
+        ranges = np.array([0.88, 0.89, 0.89, 0.50, 1.50, 0.89, 0.88])
+        hits = peer_returns(ranges, -0.06, 0.02, 0.10, 12., (1., 0.), 0.14)
+        self.assertEqual(np.flatnonzero(hits).tolist(), [0, 1, 2, 5, 6])
+        self.assertFalse(peer_returns(ranges, -0.06, 0.02, 0.10, 12., (1., 1.), 0.14).any())
+
+    def test_clearance_does_not_erase_local_or_unobserved_obstacles(self):
+        local = np.zeros((20, 20), dtype=np.int8)
+        local[10, 11], local[11, 10] = 100, -1
+        shared = local.copy()
+        shared[10, 9] = shared[10, 10] = shared[11, 10] = shared[10, 16] = 100
+        geometry = (0.05, -0.5, -0.5)
+        cells = peer_only_body_cells(Grid(shared, *geometry), Grid(local, *geometry),
+                                     (0.025, 0.025, 0.0), 0.14)
+        self.assertEqual(set(map(tuple, cells)), {(10, 9), (10, 10)})
+        self.assertEqual(shared[10, 10], 100)
+
+    def test_scan_clearance_rejects_a_close_hit_or_blind_sector(self):
+        clear = np.full(360, 0.62)
+        check = lambda r: scan_corroborates_clearance(r, math.tau/360, 0.1, 12.0, 0.26)
+        self.assertTrue(check(clear))
+        blind = clear.copy()
+        blind[80:100] = np.inf
+        self.assertFalse(check(blind))
+        blocked = clear.copy()
+        blocked[90] = 0.15
+        self.assertFalse(check(blocked))
+
     def test_frame_roundtrip(self):
         pose = (3.2, -1.4, 1.2)
         p = np.array([[0, 0], [2.4, -1.7], [-8.1, 4.3]])
@@ -313,6 +363,7 @@ def main():
             peer_pulling_aside=lambda: False, needs_peer_yield=lambda *_: False,
             wall_stop_at=None, wall_recovery_status='', peer_exploring=lambda: True)
         node.try_alternate_route = node.try_wall_escape = node.try_local_reposition = lambda *_: False
+        node.try_home_staging = lambda *_: False
         node.try_nearby_escape = lambda *_: None
         status, requests = [], []
         node.note = status.append
@@ -412,13 +463,15 @@ bt_navigator:
             folder = prepare(root, 'swarm1')
             after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in src.iterdir()}
             self.assertEqual(before, after)
-            for name in ('mapping.launch.py', 'nav2.launch.py', 'ekf.yaml', 'slam_mapping.yaml'):
+            for name in ('mapping.launch.py', 'nav2.launch.py', 'ekf.yaml'):
                 self.assertEqual((configs/name).read_bytes(), (folder/name).read_bytes())
+            import yaml
+            slam = yaml.safe_load((folder/'slam_mapping.yaml').read_text())
+            self.assertEqual(slam['slam_toolbox']['ros__parameters']['scan_topic'], '/swarm/mapping_scan')
             self.assertEqual((local/'lidar.yaml').read_bytes(), (folder/'lidar.yaml').read_bytes())
             self.assertFalse((folder/'hardware.yaml').exists())
             self.assertIn('/swarm/merged_map', (folder/'nav2_params_swarm1.yaml').read_text())
             self.assertIn('/swarm/checked_cmd_vel', (folder/'nav2_params_swarm1.yaml').read_text())
-            import yaml
             prepared = yaml.safe_load((folder/'nav2_params_swarm1.yaml').read_text())
             smoother = prepared['velocity_smoother']['ros__parameters']
             controllers = prepared['controller_server']['ros__parameters']

@@ -11,33 +11,50 @@ function transform(p, t) {
   const xy = [t[0] + c*p[0] - s*p[1], t[1] + s*p[0] + c*p[1]];
   return p.length === 3 ? [...xy,p[2]+t[2]] : xy;
 }
-async function picture(packet) {
-  if (!packet) return null;
-  if (pictures.has(packet.revision)) return pictures.get(packet.revision);
+async function unpack(packet) {
   const data = Uint8Array.from(atob(packet.data), x => x.charCodeAt(0));
-  const bytes = new Int8Array(await new Response(new Blob([data]).stream()
+  return new Int8Array(await new Response(new Blob([data]).stream()
     .pipeThrough(new DecompressionStream("deflate"))).arrayBuffer());
+}
+async function picture(packet, votePacket) {
+  if (!packet) return null;
+  const cacheKey = packet.revision + "/" + (votePacket?.revision ?? "");
+  if (pictures.has(cacheKey)) return pictures.get(cacheKey);
+  const [bytes, votes] = await Promise.all([unpack(packet), votePacket ? unpack(votePacket) : null]);
   const [h, w] = packet.shape;
   if (h*w !== bytes.length) throw Error("Unexpected map size");
   const image = document.createElement("canvas");
   image.width = w;
   image.height = h;
   const ctx = image.getContext("2d"), rgb = ctx.createImageData(w, h);
+  const reports = votes ? document.createElement("canvas") : null;
+  let reportsCtx, reportsRgb;
+  if (reports) {
+    if (h*w !== votes.length) throw Error("Unexpected obstacle report size");
+    reports.width = w; reports.height = h;
+    reportsCtx = reports.getContext("2d"); reportsRgb = reportsCtx.createImageData(w, h);
+  }
   for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) {
-    const v = bytes[r*w+c], i = ((h-1-r)*w+c)*4;
-    const shade = v < 0 ? 125 : Math.round(249 - 244*v/100);
+    const index = r*w+c, v = bytes[index], i = ((h-1-r)*w+c)*4;
+    const single = votes?.[index] === 1 || votes?.[index] === 2;
+    const shade = v < 0 || single ? 125 : Math.round(249 - 244*v/100);
     rgb.data[i] = rgb.data[i+1] = rgb.data[i+2] = shade;
     rgb.data[i+3] = 255;
+    if (single) {
+      reportsRgb.data.set(votes[index] === 1 ? [23, 115, 195, 255] : [229, 129, 31, 255], i);
+    }
   }
   ctx.putImageData(rgb, 0, 0);
-  const result = {image, geometry: packet.geometry, bytes};
+  if (reports) reportsCtx.putImageData(reportsRgb, 0, 0);
+  const result = {image, reports, geometry: packet.geometry, bytes};
   Object.defineProperty(result, "points", {get() {
     if (this.pointImage) return this.pointImage;
     const layer = document.createElement("canvas");
     layer.width = w; layer.height = h;
     const context = layer.getContext("2d"), pixels = context.createImageData(w,h);
     for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) {
-      const i = ((h-1-r)*w+c)*4, occupied = bytes[r*w+c] >= 65;
+      const index = r*w+c, i = ((h-1-r)*w+c)*4;
+      const occupied = votes ? votes[index] === 3 : bytes[index] >= 65;
       pixels.data[i] = occupied ? 105 : 14;
       pixels.data[i+1] = occupied ? 209 : 25;
       pixels.data[i+2] = occupied ? 255 : 35;
@@ -46,7 +63,7 @@ async function picture(packet) {
     context.putImageData(pixels,0,0);
     return this.pointImage = layer;
   }});
-  pictures.set(packet.revision, result);
+  pictures.set(cacheKey, result);
   if (pictures.size > 8) pictures.delete(pictures.keys().next().value);
   return result;
 }
@@ -101,6 +118,9 @@ function draw(p) {
   const left = (w-image.width*scale)/2+p.dx, bottom = (h+image.height*scale)/2+p.dy;
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(enabled("points") ? p.pic.points : image,left,bottom-image.height*scale,image.width*scale,image.height*scale);
+  if (enabled("single-reports") && p.pic.reports) {
+    ctx.drawImage(p.pic.reports,left,bottom-image.height*scale,image.width*scale,image.height*scale);
+  }
   function point(pose) {
     const c = Math.cos(yaw), s = Math.sin(yaw), dx = pose[0]-x, dy = pose[1]-y;
     return [left + (c*dx+s*dy)*scale/res, bottom - (-s*dx+c*dy)*scale/res];
@@ -219,13 +239,16 @@ async function render(data) {
     panels.clear();
   }
   status.textContent = data.mode;
+  if (shared && data.votes) {
+    status.textContent += ` · obstacle reports: both = dark, ${local.robot} only = blue, ${remote.robot} only = orange`;
+  }
   maps.classList.toggle("shared", Boolean(shared));
   const items = shared ? [["shared",data.archived ? "Last shared map · offline" : "Shared map",[displayRobot(local),displayRobot(remote,shared)]]]
     : [local,remote].sort((a,b) => a.robot.localeCompare(b.robot))
       .map(r => [r.robot,r.robot+" · local map",[displayRobot(r)]]);
   for (const [key,label,robots] of items) {
     const p = panel(key,label);
-    p.pic = await picture(grids[key]);
+    p.pic = await picture(grids[key], key === "shared" ? data.votes : null);
     p.robots = robots;
     draw(p);
   }
@@ -245,8 +268,29 @@ async function render(data) {
       const footprints = Object.entries(debug.clearance ?? {})
         .map(([kind,v])=>kind+" R "+v.radius.toFixed(3)+" m");
       const notes = [debug.status, ...footprints];
+      const mapCheck = debug.navigation_map;
+      if (mapCheck && (mapCheck.peer_candidates || mapCheck.shared_cell >= 65)) {
+        notes.push(`Map at robot: local ${mapCheck.local_cell}, shared ${mapCheck.shared_cell}, Nav2 static input ${mapCheck.navigation_cell}`);
+        if (mapCheck.peer_candidates) {
+          notes.push(`Peer-only cells near body: ${mapCheck.peer_cleared}/${mapCheck.peer_candidates} cleared by local evidence`);
+        }
+      }
+      if (mapCheck?.home_candidates) {
+        notes.push(`Home map: ${mapCheck.home_cleared}/${mapCheck.home_candidates} peer-only cells cleared by live scans`);
+      }
       if (enabled("frontiers") && counts) notes.push(counts.eligible.count+" eligible, "+counts.filtered.count+" reserved/filtered, "+counts.unreachable.count+" unreachable");
       if (debug.collision?.zone && debug.collision.action !== 0) notes.push("Collision Monitor: "+debug.collision.zone);
+      if (debug.mapping_peer_returns) notes.push(`Mapping filter: ${debug.mapping_peer_returns} peer returns`);
+      const body = debug.body_scan;
+      if (body) {
+        notes.push(`BodyStop scan: ${body.inside} returns inside ${body.radius_m.toFixed(3)} m`);
+      }
+      const recent = debug.body_scan_recent_hit;
+      const hit = (body?.inside ? body : recent)?.points?.[0];
+      if (hit) {
+        const label = body?.inside ? "Nearest return" : "Recent near return";
+        notes.push(`${label}: x ${hit.x_m.toFixed(3)} m, y ${hit.y_m.toFixed(3)} m (base_link)`);
+      }
       extra.textContent = notes.filter(Boolean).join(" · ");
       info.append(extra);
       if (enabled("motion")) {
@@ -300,7 +344,7 @@ async function poll() {
 document.querySelector("#fit").addEventListener("click", () => {
   for(const p of panels.values()){ p.zoom=1; p.dx=p.dy=0; draw(p); }
 });
-for (const id of ["points","scan","nav","frontiers","clearance","motion"]) {
+for (const id of ["points","scan","nav","frontiers","clearance","motion","single-reports"]) {
   document.querySelector("#"+id).addEventListener("change", () => {
     for(const p of panels.values()) draw(p);
     if(lastView && (id==="motion" || id==="frontiers")) render(lastView).catch(()=>{});

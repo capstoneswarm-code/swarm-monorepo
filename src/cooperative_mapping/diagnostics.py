@@ -4,7 +4,7 @@ import time
 
 from geometry_msgs.msg import PolygonStamped, TwistStamped, Vector3Stamped
 from nav_msgs.msg import Odometry, Path
-from sensor_msgs.msg import Imu
+from sensor_msgs.msg import Imu, LaserScan
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from std_msgs.msg import String
@@ -12,7 +12,21 @@ from nav2_msgs.msg import CollisionMonitorState
 from tf2_ros import TransformException
 
 from clearance_overlay import footprint_radius
+from map_analysis import scan_points
+from wall_escape import body_stop_radius
 from web_map import navigation_points, validate_frontiers
+
+
+def body_scan_summary(points: list[list[float]], radius: float) -> dict:
+    """Report near returns in base_link without modifying the scan."""
+    near = [(math.hypot(x, y), x, y) for x, y in points if x*x+y*y < radius*radius]
+    near.sort()
+    return {
+        "radius_m": round(radius, 3),
+        "inside": len(near),
+        "points": [{"range_m": round(distance, 3), "x_m": round(x, 3), "y_m": round(y, 3)}
+                   for distance, x, y in near[:4]],
+    }
 
 
 class Diagnostics:
@@ -23,6 +37,8 @@ class Diagnostics:
         self.status = ""
         self.motion = {}
         self.wheel_targets = None
+        self.body_radius = body_stop_radius(node.radius)
+        self.body_scan_at = -math.inf
         sensor = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         display = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         node.create_subscription(Path, "/plan", self.on_plan, sensor)
@@ -42,6 +58,7 @@ class Diagnostics:
                 lambda msg, name=name: self.on_motion(name, msg.twist.twist, msg.header), sensor)
         node.create_subscription(CollisionMonitorState, "/collision_monitor_state",
                                  self.on_collision, sensor)
+        node.create_subscription(LaserScan, "/scan", self.on_body_scan, sensor)
         node.create_subscription(Vector3Stamped, "/hardware_demo/wheel_targets",
                                  self.on_wheel_targets, sensor)
         node.create_subscription(Imu, "/hardware_demo/imu/data_raw", self.on_gyro, sensor)
@@ -69,6 +86,32 @@ class Diagnostics:
     def on_collision(self, msg) -> None:
         self.values["collision"] = dict(action=int(msg.action_type),
                                         zone=msg.polygon_name), time.monotonic()+1.5
+
+    def on_body_scan(self, msg: LaserScan) -> None:
+        now = time.monotonic()
+        if now - self.body_scan_at < 0.08 or not msg.header.frame_id:
+            return
+        stamp = Time.from_msg(msg.header.stamp)
+        age = (self.node.get_clock().now().nanoseconds - stamp.nanoseconds) * 1e-9
+        if not -0.05 <= age < 0.4:
+            return
+        try:
+            tf = self.node.tf.lookup_transform("base_link", msg.header.frame_id, stamp)
+            t, q = tf.transform.translation, tf.transform.rotation
+            points = scan_points(msg.ranges, msg.angle_min, msg.angle_increment, msg.range_min,
+                                 msg.range_max, (t.x, t.y, t.z), (q.x, q.y, q.z, q.w))
+        except (TransformException, ValueError):
+            return
+        self.body_scan_at = now
+        if not points:
+            self.values.pop("body_scan", None)
+            return
+        summary = body_scan_summary(points, self.body_radius)
+        self.values["body_scan"] = summary, now + 0.6
+        # Retain a multi-return sample long enough to see it in the viewer,
+        # even when the monitor's stop state flips between refreshes.
+        if summary["inside"] >= 2:
+            self.values["body_scan_recent_hit"] = summary, now + 30.0
 
     def on_status(self, msg: String) -> None:
         self.status = msg.data

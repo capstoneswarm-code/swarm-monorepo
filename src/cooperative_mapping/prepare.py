@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 import yaml
 
 from motion_policy import RETREAT_DISTANCE
+from peer_scan import MAPPING_SCAN_TOPIC
 from wall_escape import RETREAT_SPEED, SHORT_RETREAT_M, VERY_SHORT_RETREAT_M
 
 
@@ -93,6 +94,36 @@ def home_route_available(self, reachable, start_cost):
     height, width = reachable.shape
     return (0 <= row < height and 0 <= col < width and bool(reachable[row, col]))
 
+def try_home_staging(self, now, pose, reachable, start_cost):
+    if (self.home is None or reachable is None or start_cost is None or start_cost >= 253
+            or len(self.home_staging_tried) >= 2):
+        return False
+    row, col = grid_cell(*self.home[:2], self.cost_geometry)
+    n = math.ceil(1.2/self.cost_geometry[0])
+    h, w = reachable.shape
+    r0, r1 = max(0, row-n), min(h, row+n+1)
+    c0, c1 = max(0, col-n), min(w, col+n+1)
+    if r0 >= r1 or c0 >= c1:
+        return False
+    allowed, _ = self.cooperation.filter(reachable, self.cost_geometry)
+    rows, cols = np.nonzero(allowed[r0:r1, c0:c1])
+    xs, ys = world_points(rows+r0, cols+c0, self.cost_geometry)
+    distance = np.hypot(xs-self.home[0], ys-self.home[1])
+    eligible = (distance >= 0.34) & (distance <= 1.2)
+    eligible &= np.hypot(xs-pose[0], ys-pose[1]) >= 0.36
+    for x, y in self.home_staging_tried:
+        eligible &= np.hypot(xs-x, ys-y) >= 0.35
+    if not eligible.any():
+        return False
+    idx = int(np.argmin(np.where(eligible, distance, np.inf)))
+    x, y = float(xs[idx]), float(ys[idx])
+    self.home_staging_tried.append((x, y))
+    self.home_requested = True
+    self.cooperation.reposition_start = pose[:2]
+    heading = math.atan2(self.home[1]-y, self.home[0]-x)
+    return self.begin_cooperative_reposition(now, (x, y, heading),
+                                            "Approaching a clear pose near home to recheck it")
+
 def handle_no_reachable_frontier(self, now, pose, reachable, start_cost, approach_count):
     if self.home_route_available(reachable, start_cost):
         if self.home_requested:
@@ -100,7 +131,15 @@ def handle_no_reachable_frontier(self, now, pose, reachable, start_cost, approac
         else:
             self.no_frontier(now, *pose[:2], disconnected=bool(approach_count))
         return
-    self.no_frontier_since = None
+    if start_cost is not None and start_cost < 253 and (
+            self.home_requested or approach_count or not self.cooperation.peer_exploring()):
+        if self.no_frontier_since is None:
+            self.no_frontier_since = now
+        if self.home_requested or now-self.no_frontier_since >= 10.0:
+            if self.try_home_staging(now, pose, reachable, start_cost):
+                return
+    else:
+        self.no_frontier_since = None
     if self.try_local_reposition(now, pose, reachable, start_cost):
         return
     if start_cost == 253:
@@ -210,6 +249,8 @@ from sensor_msgs.msg import LaserScan
 from nav2_msgs.action import NavigateThroughPoses
 from nav_msgs.msg import Path as NavPath
 self.navigate_detour = ActionClient(self, NavigateThroughPoses, "/navigate_through_poses")
+self.home_staging_tried = []
+self.home_pub = self.create_publisher(PoseStamped, "/swarm/home_pose", display_qos)
 self.retry_plan_sub = self.create_subscription(
     NavPath, "/plan", self.on_retry_plan,
     QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
@@ -242,6 +283,16 @@ if self.future is None and self.cooperation.peer_pulling_aside():
 ''')
             home = None
             for i, statement in enumerate(node.body):
+                if (self.use_retry_sites and isinstance(statement, ast.If)
+                        and ast.unparse(statement.test) == 'self.home is None'):
+                    statement.body.extend(statements('''
+saved = PoseStamped()
+saved.header.frame_id = "map"
+saved.header.stamp = self.get_clock().now().to_msg()
+saved.pose.position.x, saved.pose.position.y = self.home[:2]
+saved.pose.orientation.w = 1.0
+self.home_pub.publish(saved)
+'''))
                 if isinstance(statement, ast.If) and ast.unparse(statement.test) == 'self.home_requested':
                     home = statement
                 if isinstance(statement, ast.If) and ast.unparse(statement.test) == 'reachable is None':
@@ -735,6 +786,9 @@ def prepare(root: Path | str, robot: str) -> Path:
     validate_lidar(assets['lidar.yaml'])
     config_path = assets[f'nav2_params_{robot}.yaml']
     config = yaml.safe_load(config_path.read_text())
+    slam_path = assets['slam_mapping.yaml']
+    slam = yaml.safe_load(slam_path.read_text(encoding='utf-8'))
+    slam['slam_toolbox']['ros__parameters']['scan_topic'] = MAPPING_SCAN_TOPIC
     config['global_costmap']['global_costmap']['ros__parameters']['static_layer']['map_topic'] = '/swarm/merged_map'
     align_navigation_frames(config)
     monitor = config['collision_monitor']['ros__parameters']
@@ -783,8 +837,9 @@ def prepare(root: Path | str, robot: str) -> Path:
                 and not path.name.endswith('.launch.py')):
             shutil.copy2(path, folder/path.name)
     for name, path in assets.items():
-        if path != config_path:
+        if path not in (config_path, slam_path):
             shutil.copy2(path, folder/name)
+    (folder/'slam_mapping.yaml').write_text(yaml.safe_dump(slam, sort_keys=False), encoding='utf-8')
     bridge = folder/'robot_demo.py'
     if 'class NavVelocity:' in bridge.read_text():
         bridge.write_text(patch_bridge(bridge.read_text(), robot))

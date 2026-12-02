@@ -6,6 +6,8 @@ import math
 import os
 import threading
 import time
+from collections import deque
+from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import ProxyHandler, Request, build_opener
@@ -26,7 +28,9 @@ from distributed import ScanMatcher, compose, consensus, worthwhile_refinement
 from diagnostics import Diagnostics
 from inspection import Inspector, pose_state
 from map_archive import SharedArchive
+from map_clearance import cell_values, observed_free_cells, peer_only_body_cells, scan_corroborates_clearance
 from navigation_clearance import PHYSICAL_FOOTPRINT_TOPIC, body_polygon
+from peer_scan import MAPPING_SCAN_TOPIC, peer_returns
 from route_priority import remaining_route
 
 PROTOCOL = 2
@@ -63,6 +67,14 @@ class PeerNode(Node):
         self.raw_at = self.pose_at = self.peer_at = self.intent_at = -math.inf
         self.pose = self.intent = self.remote = self.alignment = self.output = None
         self.scan = self.edge = None
+        self.navigation_scans = deque(maxlen=2)
+        self.navigation_map_status = None
+        self.navigation_home = None
+        self.mapping_scan_skipped = 0
+        self.peer_pose_sample = None
+        self.peer_stable_since = None
+        self.peer_round_trip = math.inf
+        self.pose_tf_age = math.inf
         self.remote_debug = None
         self.registration = {"reason": "Waiting for two local maps"}
         self.last_scan = self.edge_at = -math.inf
@@ -77,11 +89,14 @@ class PeerNode(Node):
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         sensor = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.map_pub = self.create_publisher(OccupancyGrid, "/swarm/merged_map", qos)
+        self.mapping_scan_pub = self.create_publisher(LaserScan, MAPPING_SCAN_TOPIC, 1)
         self.setup_body_footprint()
         self.peer_pub = self.create_publisher(String, "/swarm/peer", qos)
         self.status_pub = self.create_publisher(String, "/swarm/status", qos)
         self.create_subscription(OccupancyGrid, "/map", self.on_map, sensor)
         self.create_subscription(LaserScan, "/scan", self.on_scan, sensor)
+        from geometry_msgs.msg import PoseStamped
+        self.create_subscription(PoseStamped, "/swarm/home_pose", self.on_navigation_home, qos)
         self.create_subscription(String, "/swarm/reservation", self.on_intent, 10)
         self.create_subscription(String, "/swarm/guard", self.on_guard, qos)
         self.create_subscription(String, "/swarm/yield_hold", self.on_guard_hold, 1)
@@ -184,6 +199,8 @@ class PeerNode(Node):
                     radius=self.radius, revision=self.packet["revision"] if self.packet else None,
                     map_age=now-self.raw_at if self.packet else None,
                     pose=self.pose if now-self.pose_at < 0.35 else None,
+                    pose_age=(self.pose_tf_age+now-self.pose_at
+                              if self.pose is not None and now-self.pose_at < 0.35 else None),
                     intent=intent, route=route,
                     held_for=self.guard_hold if now-self.guard_hold_at < 0.4 else None,
                     seen_intent=remote_intent.get("token") if remote_intent and now-self.peer_at < POSE_TTL else None,
@@ -197,6 +214,11 @@ class PeerNode(Node):
         if msg.header.frame_id == "map":
             with self.lock:
                 self.raw_msg = msg, time.monotonic()
+
+    def on_navigation_home(self, msg) -> None:
+        point = msg.pose.position
+        if msg.header.frame_id == "map" and all(math.isfinite(v) for v in (point.x, point.y)):
+            self.navigation_home = (point.x, point.y)
 
     def on_guard_hold(self, msg: String) -> None:
         with self.lock:
@@ -215,8 +237,50 @@ class PeerNode(Node):
         except (ValueError, TypeError, KeyError):
             pass
 
+    def scan_for_mapping(self, msg: LaserScan, now: float) -> LaserScan:
+        with self.lock:
+            if not self.paired(now):
+                return msg
+            remote, output = self.remote, self.output
+            received, stable_since = self.peer_at, self.peer_stable_since
+            round_trip = self.peer_round_trip
+        pose, age = remote.get("pose"), remote.get("pose_age")
+        if (not pose_ok(pose) or type(age) not in (int, float)
+                or not -0.05 <= age <= 0.20 or now-received+round_trip+age >= 0.32
+                or stable_since is None or received-stable_since < 0.15
+                or remote.get("accepted") != output["alignment"]["id"]):
+            return msg
+        try:
+            stamp = Time.from_msg(msg.header.stamp)
+            scan_age = (self.get_clock().now().nanoseconds-stamp.nanoseconds)*1e-9
+            if not -0.03 <= scan_age < 0.24:
+                return msg
+            scanner = compose(tf_pose(self.tf.lookup_transform("map", "odom", Time())),
+                              tf_pose(self.tf.lookup_transform("odom", msg.header.frame_id, stamp)))
+        except (TransformException, ValueError):
+            return msg
+        local_peer = compose(output["pose"], pose)
+        x, y = transform([local_peer[:2]], inverse(scanner))[0]
+        values = np.asarray(msg.ranges)
+        hits = peer_returns(values, msg.angle_min, msg.angle_increment, msg.range_min,
+                            msg.range_max, (x, y), remote["radius"])
+        self.mapping_scan_skipped = int(np.count_nonzero(hits))
+        if not self.mapping_scan_skipped:
+            return msg
+        # Use a finite, below-minimum no-return for the mapping copy; do not
+        # replace with max range, which could mark space behind the peer free.
+        filtered = deepcopy(msg)
+        values = values.copy()
+        values[hits] = 0.0
+        filtered.ranges = values.tolist()
+        return filtered
+
     def on_scan(self, msg: LaserScan) -> None:
         now = time.monotonic()
+        self.navigation_scans.append(msg)
+        self.mapping_scan_skipped = 0
+        msg = self.scan_for_mapping(msg, now)
+        self.mapping_scan_pub.publish(msg)
         if now-self.last_scan < 0.8:
             return
         try:
@@ -253,7 +317,9 @@ class PeerNode(Node):
     def state_loop(self) -> None:
         while not self.stop.is_set():
             try:
+                requested = time.monotonic()
                 state = self.fetch("/state", 0.45)
+                received = time.monotonic()
                 if (state["protocol"] != PROTOCOL or state["robot"] != self.peer
                         or not isinstance(state["run_id"], str)
                         or not 0.03 <= state["radius"] <= 1.0
@@ -266,7 +332,16 @@ class PeerNode(Node):
                         self.closures = 0
                         self.remote_debug = None
                         self.registration = {"reason": "Peer restarted; waiting for new maps"}
-                    self.remote, self.peer_at = state, time.monotonic()
+                    sample = self.peer_pose_sample
+                    pose = state["pose"]
+                    if not pose_ok(pose):
+                        self.peer_stable_since = None
+                    elif (sample is None or sample[0] != state["run_id"] or received-sample[2] > 0.40
+                          or math.dist(sample[1][:2], pose[:2]) > 0.025):
+                        self.peer_stable_since = received
+                    self.peer_pose_sample = (state["run_id"], pose, received) if pose_ok(pose) else None
+                    self.remote, self.peer_at = state, received
+                    self.peer_round_trip = received-requested
             except (OSError, ValueError, KeyError, TypeError):
                 pass
             self.stop.wait(0.16)
@@ -369,13 +444,14 @@ class PeerNode(Node):
                     if self.owner:
                         self.alignment = self.previous_seed = None
                 return
-            grid = merge(local, peer, local_from_peer)
+            grid, votes = merge(local, peer, local_from_peer, with_votes=True)
             packet = grid.packet()
+            vote_packet = votes.packet()
             with self.lock:
                 if not self.remote or self.remote["run_id"] != epochs[self.peer]:
                     return
                 self.output = dict(key=output_key, alignment=active, pose=local_from_peer,
-                                   grid=grid, packet=packet)
+                                   grid=grid, packet=packet, votes=vote_packet)
                 if self.owner:
                     self.alignment = active
                 self.registration = {**self.registration, **report,
@@ -410,8 +486,9 @@ class PeerNode(Node):
                 or agreement(local, peer, refined) is None):
             return
         self.last_pair = pair
-        grid = merge(local, peer, refined)
+        grid, votes = merge(local, peer, refined, with_votes=True)
         packet = grid.packet()
+        vote_packet = votes.packet()
         self.generation += 1
         self.closures += 1
         active = dict(epochs=epochs, pose=refined, id=self.generation,
@@ -421,7 +498,7 @@ class PeerNode(Node):
                 return
             self.alignment = active
             self.output = dict(key=(key, active["id"]), alignment=active,
-                               pose=refined, grid=grid, packet=packet)
+                               pose=refined, grid=grid, packet=packet, votes=vote_packet)
 
     def paired(self, now: float) -> bool:
         state, output = self.remote, self.output
@@ -446,6 +523,7 @@ class PeerNode(Node):
             pose = None
         with self.lock:
             self.pose, self.pose_at = pose if pose_ok(pose) else None, now
+            self.pose_tf_age = age if pose is not None else math.inf
             state, output = self.remote, self.output
             paired = self.paired(now)
             self.registered |= self.output is not None
@@ -494,6 +572,81 @@ class PeerNode(Node):
             self.get_logger().info(mode)
             self.status_pub.publish(String(data=mode))
 
+    def scans_confirm_body_clear(self, pose: tuple) -> bool:
+        if len(self.navigation_scans) != 2:
+            return False
+        now = self.get_clock().now().nanoseconds
+        previous_stamp = -1
+        try:
+            map_from_odom = tf_pose(self.tf.lookup_transform("map", "odom", Time()))
+            for message in self.navigation_scans:
+                stamp = Time.from_msg(message.header.stamp)
+                if (stamp.nanoseconds <= previous_stamp
+                        or not -0.03 <= (now-stamp.nanoseconds)*1e-9 < 0.5):
+                    return False
+                previous_stamp = stamp.nanoseconds
+                base = tf_pose(self.tf.lookup_transform("odom", "base_link", stamp))
+                if math.dist(compose(map_from_odom, base)[:2], pose[:2]) > 0.035:
+                    return False
+                sensor = tf_pose(self.tf.lookup_transform("base_link", message.header.frame_id, stamp))
+                # Account for the sensor offset and reserve room outside the body.
+                required = self.radius + 0.12 + math.hypot(*sensor[:2])
+                if not scan_corroborates_clearance(np.asarray(message.ranges), message.angle_increment,
+                                                   message.range_min, message.range_max, required):
+                    return False
+        except (TransformException, ValueError):
+            return False
+        return True
+
+    def home_cells_with_free_rays(self, grid: Grid, cells: np.ndarray) -> np.ndarray:
+        if not len(cells) or len(self.navigation_scans) != 2:
+            return cells[:0]
+        half = grid.resolution/2
+        corners = grid.points(*cells.T)[:, None, :] + np.array(
+            [[-half, -half], [-half, half], [half, -half], [half, half]])
+        now = self.get_clock().now().nanoseconds
+        valid = np.ones(len(cells), dtype=bool)
+        previous = -1
+        try:
+            correction = tf_pose(self.tf.lookup_transform("map", "odom", Time()))
+            for msg in self.navigation_scans:
+                stamp = Time.from_msg(msg.header.stamp)
+                if stamp.nanoseconds <= previous or not -0.03 <= (now-stamp.nanoseconds)*1e-9 < 0.5:
+                    return cells[:0]
+                previous = stamp.nanoseconds
+                scanner = compose(correction,
+                    tf_pose(self.tf.lookup_transform("odom", msg.header.frame_id, stamp)))
+                projected = transform(corners.reshape(-1, 2), inverse(scanner)).reshape(-1, 4, 2)
+                valid &= observed_free_cells(projected, np.asarray(msg.ranges), msg.angle_min,
+                                             msg.angle_increment, msg.range_min, msg.range_max)
+        except (TransformException, ValueError):
+            return cells[:0]
+        return cells[valid]
+
+    def navigation_grid(self, grid: Grid, local: Grid, pose: tuple) -> tuple[Grid, tuple]:
+        start = np.array([pose[:2]])
+        original = int(cell_values(grid, start)[0])
+        local_value = int(cell_values(local, start)[0])
+        cells = peer_only_body_cells(grid, local, pose, self.radius)
+        cleared = bool(len(cells) and self.scans_confirm_body_clear(pose))
+        changes = cells if cleared else cells[:0]
+        home = self.navigation_home
+        home_cells = peer_only_body_cells(grid, local, home, self.radius) if home is not None else cells[:0]
+        home_clear = self.home_cells_with_free_rays(grid, home_cells)
+        if len(home_clear):
+            changes = np.unique(np.vstack((changes, home_clear)), axis=0)
+        if len(changes):
+            data = grid.data.copy()
+            data[changes[:, 0], changes[:, 1]] = 0
+            grid = Grid(data, *grid.geometry)
+        self.navigation_map_status = dict(local_cell=local_value, shared_cell=original,
+            navigation_cell=int(cell_values(grid, start)[0]),
+            peer_candidates=len(cells), peer_cleared=len(cells) if cleared else 0,
+            home_candidates=len(home_cells), home_cleared=len(home_clear))
+        if home is not None:
+            self.navigation_map_status["home_cell"] = int(cell_values(grid, np.array([home]))[0])
+        return grid, tuple(map(tuple, changes))
+
     def publish_map(self) -> None:
         with self.lock:
             now = time.monotonic()
@@ -502,7 +655,16 @@ class PeerNode(Node):
             packet = self.output["packet"] if paired else self.packet
             if grid is None or packet is None or now-self.raw_at > MAP_TTL:
                 return
-            revision = (paired, packet["revision"])
+            local = self.raw
+            local_fresh = now-self.raw_at < 6.0
+            pose = self.pose if now-self.pose_at < 0.35 else None
+        cleared = ()
+        if paired and local_fresh and local is not None and pose_ok(pose):
+            grid, cleared = self.navigation_grid(grid, local, pose)
+        else:
+            self.navigation_map_status = None
+        revision = (paired, packet["revision"], cleared)
+        with self.lock:
             # Keep the explorer's freshness heartbeat, but avoid repeatedly
             # rebuilding Nav2's static layer for the same occupancy grid.
             if revision == self.last_map_revision and now-self.last_map_pub_at < 4.0:
@@ -545,6 +707,7 @@ class PeerNode(Node):
                    self.peer: cached[1] if cached and not display else None,
                    "shared": display["packet"] if display else None},
             shared=display["pose"] if display else None,
+            votes=display.get("votes") if display else None,
         )
 
     def archive_loop(self) -> None:
@@ -559,6 +722,10 @@ class PeerNode(Node):
 
     def debug_state(self) -> dict:
         debug = self.debug.state()
+        if self.mapping_scan_skipped:
+            debug["mapping_peer_returns"] = self.mapping_scan_skipped
+        if self.navigation_map_status:
+            debug["navigation_map"] = self.navigation_map_status
         scan = self.scan
         if scan and time.monotonic()-scan[3] < 1.8:
             debug["scan"] = transform(scan[1], scan[2]).round(4).tolist()
