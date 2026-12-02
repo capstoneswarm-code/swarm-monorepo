@@ -309,6 +309,7 @@ async function render(data) {
       if (debug.collision?.zone && debug.collision.action !== 0) notes.push("Collision Monitor: "+debug.collision.zone);
       if (debug.mapping_peer_returns) notes.push(`Mapping filter: ${debug.mapping_peer_returns} returns inside peer clearance`);
       if (debug.mapping_dynamic_returns) notes.push(`Live obstacles: ${debug.mapping_dynamic_returns} returns kept out of SLAM`);
+      if (debug.lidar_short_returns) notes.push(`A1M8: ${debug.lidar_short_returns} returns below 0.15 m discarded`);
       const body = debug.body_scan;
       if (body) {
         notes.push(`BodyStop scan: ${body.inside} returns inside ${body.radius_m.toFixed(3)} m`);

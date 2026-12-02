@@ -34,7 +34,7 @@ from map_clearance import (
 )
 from navigation_clearance import NAVIGATION_MARGIN_M, PHYSICAL_FOOTPRINT_TOPIC, body_polygon
 from peer_scan import (
-    MAPPING_SCAN_TOPIC, established_free, in_established_free, live_scan_range,
+    MAPPING_SCAN_TOPIC, RAW_SCAN_TOPIC, a1m8_ranges, established_free, in_established_free, live_scan_range,
     peer_position_at, peer_returns,
 )
 from route_priority import remaining_route
@@ -79,6 +79,7 @@ class PeerNode(Node):
         self.navigation_overlay = None
         self.mapping_scan_skipped = 0
         self.dynamic_scan_skipped = 0
+        self.short_scan_hits = 0
         self.free_snapshots = deque(maxlen=2)
         runtime = Path(__file__).with_name("runtime") / robot
         try:
@@ -103,11 +104,13 @@ class PeerNode(Node):
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         sensor = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.map_pub = self.create_publisher(OccupancyGrid, "/swarm/merged_map", qos)
+        self.valid_scan_pub = self.create_publisher(LaserScan, "/scan", 10)
         self.mapping_scan_pub = self.create_publisher(LaserScan, MAPPING_SCAN_TOPIC, 1)
         self.setup_body_footprint()
         self.peer_pub = self.create_publisher(String, "/swarm/peer", qos)
         self.status_pub = self.create_publisher(String, "/swarm/status", qos)
         self.create_subscription(OccupancyGrid, "/map", self.on_map, sensor)
+        self.create_subscription(LaserScan, RAW_SCAN_TOPIC, self.on_sensor_scan, sensor)
         self.create_subscription(LaserScan, "/scan", self.on_scan, sensor)
         from geometry_msgs.msg import PoseStamped
         self.create_subscription(PoseStamped, "/swarm/home_pose", self.on_navigation_home, qos)
@@ -302,6 +305,16 @@ class PeerNode(Node):
         values[hits] = 0.0
         filtered.ranges = values.tolist()
         return filtered
+
+    def on_sensor_scan(self, msg: LaserScan) -> None:
+        result = a1m8_ranges(np.asarray(msg.ranges), msg.range_min, msg.range_max)
+        if result is None:
+            return
+        ranges, minimum, self.short_scan_hits = result
+        valid_scan = deepcopy(msg)
+        valid_scan.range_min = minimum
+        valid_scan.ranges = ranges.tolist()
+        self.valid_scan_pub.publish(valid_scan)
 
     def on_scan(self, msg: LaserScan) -> None:
         now = time.monotonic()
@@ -752,6 +765,8 @@ class PeerNode(Node):
             debug["mapping_peer_returns"] = self.mapping_scan_skipped
         if self.dynamic_scan_skipped:
             debug["mapping_dynamic_returns"] = self.dynamic_scan_skipped
+        if self.short_scan_hits:
+            debug["lidar_short_returns"] = self.short_scan_hits
         if self.navigation_map_status:
             pose = self.pose if time.monotonic()-self.pose_at < 0.35 else None
             debug["navigation_map"] = dict(

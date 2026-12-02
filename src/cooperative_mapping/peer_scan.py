@@ -8,7 +8,29 @@ from core import Grid
 
 
 MAPPING_SCAN_TOPIC = "/swarm/mapping_scan"
+RAW_SCAN_TOPIC = "/swarm/scan_raw"
+A1M8_MIN_RANGE_M = 0.15
 FREE_SPACE_MARGIN_M = 0.15
+
+
+def a1m8_ranges(ranges: np.ndarray, advertised_min: float, advertised_max: float
+                ) -> tuple[np.ndarray, float, int] | None:
+    """Apply the A1M8 measuring range without making a short hit a clearing ray."""
+    if not all(math.isfinite(v) for v in (advertised_min, advertised_max)):
+        return None
+    minimum = max(A1M8_MIN_RANGE_M, advertised_min)
+    if not 0 <= advertised_min < advertised_max or advertised_max <= minimum:
+        return None
+    finite = np.isfinite(ranges)
+    if not np.any(finite & (ranges >= minimum) & (ranges < advertised_max)):
+        # Collision Monitor must be able to time out on unusable scans.
+        return None
+    short = finite & (ranges > 0) & (ranges < minimum)
+    normalized = ranges.copy()
+    # Below range_min is an invalid beam. +inf can be interpreted as a
+    # clear ray out to max range by consumers configured to accept infinity.
+    normalized[short] = 0.0
+    return normalized, minimum, int(np.count_nonzero(short))
 
 
 def live_scan_range(config: dict) -> tuple[float, float] | None:

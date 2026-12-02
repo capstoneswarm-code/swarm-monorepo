@@ -19,7 +19,7 @@ from scipy import ndimage as ndi
 
 from core import Grid, agreement, inverse, merge, must_yield, register, separation_mask, transform, validate_fit, wall_features
 from map_clearance import home_clear_cells, peer_only_body_cells, scan_corroborates_clearance
-from peer_scan import established_free, in_established_free, peer_position_at, peer_returns
+from peer_scan import a1m8_ranges, established_free, in_established_free, peer_position_at, peer_returns
 from prepare import patch_explorer, prepare
 
 
@@ -56,6 +56,14 @@ HAS_SIFT = importlib.util.find_spec("cv2") is not None
 
 
 class CoreTests(unittest.TestCase):
+    def test_a1m8_short_returns_are_invalid_without_touching_real_returns(self):
+        readings = np.array([.104, .105, .1499, .15, .16, .24, np.inf])
+        ranges, minimum, dropped = a1m8_ranges(readings, .05, 12.0)
+        self.assertEqual((minimum, dropped), (.15, 3))
+        np.testing.assert_array_equal(ranges, [0., 0., 0., .15, .16, .24, np.inf])
+        self.assertEqual(readings[0], .104)
+        self.assertIsNone(a1m8_ranges(np.array([.105, np.inf, np.nan]), .05, 12.0))
+
     def test_occupied_votes_keep_source_identity_and_nav_conservative(self):
         local = Grid(np.array([[100, 100, 0, -1, 100]], dtype=np.int8), 0.05, 0.0, 0.0)
         peer = Grid(np.array([[100, 0, 100, 100, -1]], dtype=np.int8), 0.05, 0.0, 0.0)
@@ -546,11 +554,15 @@ bt_navigator:
             folder = prepare(root, 'swarm1')
             after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in src.iterdir()}
             self.assertEqual(before, after)
-            for name in ('mapping.launch.py', 'nav2.launch.py', 'ekf.yaml'):
+            for name in ('nav2.launch.py', 'ekf.yaml'):
                 self.assertEqual((configs/name).read_bytes(), (folder/name).read_bytes())
+            mapping = (folder/'mapping.launch.py').read_text()
+            self.assertIn("remappings=[('/scan', '/swarm/scan_raw')]", mapping)
+            self.assertNotIn('/swarm/scan_raw', (configs/'mapping.launch.py').read_text())
             import yaml
             slam = yaml.safe_load((folder/'slam_mapping.yaml').read_text())
             self.assertEqual(slam['slam_toolbox']['ros__parameters']['scan_topic'], '/swarm/mapping_scan')
+            self.assertEqual(slam['slam_toolbox']['ros__parameters']['min_laser_range'], .15)
             self.assertEqual((local/'lidar.yaml').read_bytes(), (folder/'lidar.yaml').read_bytes())
             self.assertFalse((folder/'hardware.yaml').exists())
             self.assertIn('/swarm/merged_map', (folder/'nav2_params_swarm1.yaml').read_text())

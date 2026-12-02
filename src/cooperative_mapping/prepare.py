@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 import yaml
 
 from motion_policy import RETREAT_DISTANCE
-from peer_scan import MAPPING_SCAN_TOPIC
+from peer_scan import A1M8_MIN_RANGE_M, MAPPING_SCAN_TOPIC, RAW_SCAN_TOPIC
 from wall_escape import RETREAT_SPEED, SHORT_RETREAT_M, VERY_SHORT_RETREAT_M
 
 
@@ -874,6 +874,24 @@ def validate_lidar(path: Path) -> None:
         raise ValueError(f'{path}: driver must define a nonempty frame_id')
 
 
+def mapping_launch_with_raw_scan(source: str) -> str:
+    """Keep the vendor output separate from the range-validated scan."""
+    tree = ast.parse(source)
+    driver = [
+        node for node in ast.walk(tree) if isinstance(node, ast.Call)
+        and any(kw.arg == 'package' and isinstance(kw.value, ast.Constant)
+                and kw.value.value == 'sllidar_ros2' for kw in node.keywords)
+    ]
+    if len(driver) != 1 or any(kw.arg == 'remappings' for kw in driver[0].keywords):
+        raise ValueError('Expected one sllidar_ros2 driver without existing remappings')
+    driver[0].keywords.append(ast.keyword(
+        arg='remappings', value=ast.parse(repr([('/scan', RAW_SCAN_TOPIC)]), mode='eval').body))
+    ast.fix_missing_locations(tree)
+    patch = ast.unparse(tree)+'\n'
+    compile(patch, '<cooperative mapping launch>', 'exec')
+    return patch
+
+
 def prepare(root: Path | str, robot: str) -> Path:
     if robot not in ('swarm1', 'swarm2'):
         raise ValueError(f'Unknown robot: {robot}')
@@ -903,7 +921,7 @@ def prepare(root: Path | str, robot: str) -> Path:
     slam['slam_toolbox']['ros__parameters']['scan_topic'] = MAPPING_SCAN_TOPIC
     # Masked beams use zero, which must be below the SLAM sensor's usable range.
     slam_params = slam['slam_toolbox']['ros__parameters']
-    slam_params['min_laser_range'] = max(0.01, slam_params.get('min_laser_range', 0.0))
+    slam_params['min_laser_range'] = max(A1M8_MIN_RANGE_M, slam_params.get('min_laser_range', 0.0))
     config['global_costmap']['global_costmap']['ros__parameters']['static_layer']['map_topic'] = '/swarm/merged_map'
     align_navigation_frames(config)
     monitor = config['collision_monitor']['ros__parameters']
@@ -954,6 +972,8 @@ def prepare(root: Path | str, robot: str) -> Path:
     for name, path in assets.items():
         if path not in (config_path, slam_path):
             shutil.copy2(path, folder/name)
+    source_launch = assets['mapping.launch.py'].read_text(encoding='utf-8')
+    (folder/'mapping.launch.py').write_text(mapping_launch_with_raw_scan(source_launch), encoding='utf-8')
     (folder/'slam_mapping.yaml').write_text(yaml.safe_dump(slam, sort_keys=False), encoding='utf-8')
     bridge = folder/'robot_demo.py'
     if 'class NavVelocity:' in bridge.read_text():
