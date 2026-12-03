@@ -148,6 +148,10 @@ end room. Gazebo positions steer the scripted routes. Each SLAM instance uses it
 own scans and wheel odometry, and the cooperative peers estimate their alignment
 from the raw occupancy maps.
 
+In the recording, Robot 1 takes the west branch and Robot 2 takes the east branch.
+At 0:50 the east corridor appears on Robot 1’s combined map after the robots
+align their maps in the middle. [Watch the two-robot simulation (MP4)](media/multirobot-map-demo.mp4)
+
 To survey the branches first, start a fresh run with the following layout option,
 then run the same drive and check commands above.
 
