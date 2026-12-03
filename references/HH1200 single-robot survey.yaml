@@ -1,0 +1,10 @@
+image: HH1200 single-robot survey.pgm
+mode: trinary
+resolution: 0.05000000074505806
+origin:
+- -5.2772555204124245
+- -3.0873311403978008
+- 0.0
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196

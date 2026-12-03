@@ -20,6 +20,52 @@ ruff format --check .
 Only `src/swarm_anomaly` is installed by this Python package. The physical robot
 scripts and simulation helpers retain their existing entry points.
 
+## Compare saved robot surveys in the dashboard
+
+Run `swarm-anomaly dashboard` from the activated environment and open
+[the local dashboard](http://127.0.0.1:8780/). The app runs on the host computer
+and works offline.
+
+To start with the team's two saved references, run this from the checkout:
+
+```bash
+swarm-anomaly dashboard \
+  --reference "references/HH1200 single-robot survey.yaml" \
+  --reference "references/Layout 2 measured floor and boxes.yaml"
+```
+
+The HH1200 reference comes from a single-robot hallway survey. The Layout 2
+reference represents the measured floor and three box footprints on the Test 4
+grid. Starting with the same files again reuses their existing library entries.
+
+1. Choose **Add reference**. Select a robot export ZIP from a known layout, or select a
+   measured ROS map YAML and its matching PGM/PNG together. Give the reference a name.
+   Saved references persist across restarts in `~/.local/share/swarm-dashboard/references.sqlite3`.
+   Use `--database PATH` for a separate library.
+2. Choose a robot export ZIP under **Observed map**. Both single-robot and merged
+   exports carry `snapshot.json` in the same format. The importer uses the exported origin,
+   yaw, and resolution. Values 0–25 are free and 65–100 are occupied. Other values
+   are excluded from comparison. **Use as reference** saves this survey under a new name.
+3. Review **Alignment**. Automatic fit searches for translation and rotation of occupied
+   cells and refines the best candidates using nearest wall points. Repeated or poorly
+   overlapping geometry can give an ambiguous fit. To align by hand, select **Match two
+   corners** and click the same two widely separated wall corners in the same order on
+   both maps. The focused map also accepts arrow keys and Enter. Choose **Use shared
+   coordinates** only when the surveys already have a common physical coordinate frame.
+   The alignment overlay shows matching walls in dark blue.
+4. Set **Minimum change area** in cm². On a 5 cm grid, 100 cm² is four cells. Set
+   **Boundary tolerance** in cm to ignore occupied-cell differences within that distance
+   of an occupied cell in the other map. Zero preserves exact cell comparison. A large
+   tolerance can hide small obstacles next to a wall. Select **Confirm alignment & compare**.
+   Coverage is the fraction of the reference grid known in both maps. Select a candidate
+   to see its bounding box. The list includes the largest 200 regions and the map shows
+   all retained changes.
+
+The app accepts SWARM v1 exports up to 32 MiB with up to four million cells.
+Use `--port PORT` to choose a port and repeat `--reference PATH` to preload named
+ZIP or ROS YAML maps. The **Warehouse demo** tab shows graph-based severity for
+its declared aisles. Physical survey comparisons report changes, area, and location.
+
 ## Run without robot data
 
 After activating the environment above, generate the examples and compare a room
@@ -190,7 +236,7 @@ its graph requires a declared layout and aligned maps. It does not infer warehou
 topology automatically or identify object types.
 
 1. Add repeatable noise and alignment-error experiments to measure false detections.
-   Investigate automatic registration with an explicit failure/uncertainty outcome.
+   Measure automatic registration reliability across repeated physical surveys.
 2. Obtain exported physical maps with their YAML metadata and an agreed reference
    layout. Measure mounting transforms and check calibration with the hardware team.
 3. Validate against labelled additions/removals and unchanged repeated runs. Measure
@@ -203,5 +249,4 @@ topology automatically or identify object types.
    with deduplication, cooldowns, and chosen recipients. Snapshot ranking alone
    does not establish that an obstruction persists.
 
-Development was exercised on Linux with Python 3.12. The detector has no ROS, Docker,
-or OS-specific runtime code; macOS operation still needs a test on a Mac.
+The offline comparison package runs on the host without ROS or Docker.

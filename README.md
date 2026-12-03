@@ -4,6 +4,10 @@ SWARM: Scalable Warehouse Autonomous Robotic Mapping.
 
 ## Offline anomaly detection
 
+Run `swarm-anomaly dashboard` after installing the package to save named reference maps,
+open a single- or multi-robot export ZIP, review alignment, and inspect added and
+removed obstacles in [the local dashboard](http://127.0.0.1:8780/).
+
 The Python package under `src/swarm_anomaly` compares already aligned occupancy
 maps and reports candidate added/removed obstacles. Known coordinate transforms
 can align different map grids before comparison. It includes synthetic room

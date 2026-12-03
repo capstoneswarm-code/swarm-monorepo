@@ -3,7 +3,7 @@
 from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
-from math import isclose, remainder, tau
+from math import isclose, isfinite, remainder, tau
 from typing import Literal
 
 import numpy as np
@@ -84,7 +84,7 @@ def _components(mask: NDArray[np.bool_]) -> Iterator[list[tuple[int, int]]]:
 
 
 def compare_maps(
-    reference: OccupancyMap, observed: OccupancyMap, *, min_cells: int = 4
+    reference: OccupancyMap, observed: OccupancyMap, *, min_cells: int = 4, tolerance_m: float = 0.0
 ) -> Comparison:
     """Find added/removed regions only where both maps classify a cell as known.
 
@@ -93,6 +93,8 @@ def compare_maps(
     """
     if isinstance(min_cells, bool) or not isinstance(min_cells, int) or min_cells < 1:
         raise ValueError("min_cells must be a positive integer")
+    if not isfinite(tolerance_m) or tolerance_m < 0:
+        raise ValueError("tolerance_m must be finite and nonnegative")
     _check_geometry(reference, observed)
     comparable = (reference.cells != UNKNOWN) & (observed.cells != UNKNOWN)
     masks: dict[Literal["added", "removed"], NDArray[np.bool_]] = {
@@ -103,6 +105,15 @@ def compare_maps(
     changes: list[Change] = []
     filtered_cells = 0
     for kind, mask in masks.items():
+        if tolerance_m and mask.any():
+            from scipy.ndimage import distance_transform_edt
+
+            opposite = reference if kind == "added" else observed
+            if np.any(opposite.cells == OCCUPIED):
+                distances = distance_transform_edt(opposite.cells != OCCUPIED)
+                nearby = distances * reference.resolution <= tolerance_m * (1 + 1e-7)
+                filtered_cells += int(np.count_nonzero(mask & nearby))
+                mask &= ~nearby
         for component in _components(mask):
             if len(component) < min_cells:
                 filtered_cells += len(component)

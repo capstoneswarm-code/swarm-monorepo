@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Map comparison · SWARM</title>
+        <link rel="stylesheet" href="/dashboard.css" />
+        <script src="/dashboard.js" defer></script>
+    </head>
+    <body>
+        <header>
+            <div class="bar">
+                <strong class="wordmark">SWARM</strong
+                ><span class="product">Warehouse monitoring</span>
+                <nav aria-label="Dashboard">
+                    <a aria-current="page" href="/">Saved maps</a
+                    ><a href="/warehouse/">Warehouse demo</a>
+                </nav>
+            </div>
+        </header>
+        <main>
+            <h1>Map comparison</h1>
+            <p class="intro">Compare a robot survey with a saved warehouse reference.</p>
+            <fieldset id="workspace">
+                <div class="pair">
+                    <section class="card">
+                        <div class="heading">
+                            <h2>Reference map</h2>
+                            <button id="add" type="button">Add reference</button>
+                        </div>
+                        <div class="control">
+                            <label for="reference">Saved reference</label
+                            ><select id="reference">
+                                <option value="">Choose a reference</option>
+                            </select>
+                        </div>
+                        <div class="mapbox">
+                            <canvas
+                                id="ref-map"
+                                aria-label="Reference occupancy map"
+                                hidden
+                            ></canvas>
+                            <p id="ref-empty">Select or add a reference map.</p>
+                        </div>
+                        <div class="caption" id="ref-meta">No reference selected</div>
+                    </section>
+                    <section class="card">
+                        <div class="heading">
+                            <h2>Observed map</h2>
+                            <button type="button" id="reuse" disabled>Use as reference</button>
+                        </div>
+                        <div class="control">
+                            <label for="upload">Robot export ZIP</label
+                            ><input id="upload" type="file" accept=".zip,application/zip" />
+                        </div>
+                        <div class="mapbox">
+                            <canvas
+                                id="obs-map"
+                                aria-label="Observed occupancy map"
+                                hidden
+                            ></canvas>
+                            <p id="obs-empty">Choose a robot export to view the survey.</p>
+                        </div>
+                        <div class="caption" id="obs-meta">No observation loaded</div>
+                    </section>
+                </div>
+                <section class="card stage">
+                    <div class="heading">
+                        <h2>Alignment</h2>
+                        <select id="method" aria-label="Alignment method" disabled>
+                            <option value="auto">Automatic fit</option>
+                            <option value="corners">Match two corners</option>
+                            <option value="common">Use shared coordinates</option>
+                        </select>
+                    </div>
+                    <p id="alignment-note" role="status">
+                        Load both maps to review their alignment.
+                    </p>
+                    <button id="reset" type="button" hidden>Reset corner picks</button>
+                    <div id="review" hidden>
+                        <div class="mapbox wide">
+                            <canvas id="overlay" aria-label="Alignment overlay"></canvas>
+                        </div>
+                        <div class="legend">
+                            <span class="ref">Reference wall</span
+                            ><span class="obs">Observed wall</span
+                            ><span class="match">Matching walls</span
+                            ><span class="unknown">Outside known overlap</span>
+                        </div>
+                    </div>
+                    <div class="actions">
+                        <div>
+                            <label for="area">Minimum change area (cm²)</label>
+                            <input
+                                type="number"
+                                id="area"
+                                value="100"
+                                min="0.01"
+                                max="1000000000"
+                                step="any"
+                            />
+                        </div>
+                        <div>
+                            <label for="tolerance">Boundary tolerance (cm)</label
+                            ><input type="number" id="tolerance" value="0" min="0" step="any" />
+                        </div>
+                        <button type="button" id="compare" class="primary" disabled>
+                            Confirm alignment &amp; compare
+                        </button>
+                    </div>
+                </section>
+                <section id="results" class="card stage" hidden>
+                    <div class="heading">
+                        <h2>Detected changes</h2>
+                        <span id="coverage"></span>
+                    </div>
+                    <p id="result-note" role="status"></p>
+                    <div class="mapbox wide">
+                        <canvas
+                            id="change-map"
+                            aria-label="Detected changes on the reference grid"
+                        ></canvas>
+                    </div>
+                    <div class="legend">
+                        <span class="added">Added obstacle</span
+                        ><span class="removed">Removed obstacle</span
+                        ><span class="unknown">Outside known overlap</span>
+                    </div>
+                    <div id="changes"></div>
+                </section>
+            </fieldset>
+            <p id="message" role="alert" hidden></p>
+        </main>
+        <dialog id="save-dialog">
+            <form id="save-form">
+                <h2>Save reference map</h2>
+                <p id="save-source"></p>
+                <div id="file-row">
+                    <label for="baseline-file">Robot ZIP or ROS map YAML and its image</label>
+                    <input
+                        id="baseline-file"
+                        type="file"
+                        multiple
+                        accept=".zip,.yaml,.yml,.pgm,.png"
+                    />
+                </div>
+                <label for="name">Reference name</label
+                ><input
+                    id="name"
+                    type="text"
+                    maxlength="100"
+                    placeholder="HH1200 baseline"
+                    required
+                />
+                <p role="alert" id="save-error"></p>
+                <div class="dialog-actions">
+                    <button id="cancel" type="button">Cancel</button>
+                    <button id="save" class="primary">Save reference</button>
+                </div>
+            </form>
+        </dialog>
+    </body>
+</html>

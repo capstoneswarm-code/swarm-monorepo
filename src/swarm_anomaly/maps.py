@@ -1,8 +1,10 @@
 """Trinary maps with ROS coordinates: row zero is the bottom of the image."""
 
 from dataclasses import dataclass
+from io import BytesIO
 from math import cos, isfinite, sin
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import yaml
@@ -57,10 +59,23 @@ def load_map(path: Path) -> OccupancyMap:
     Colour, transparency, and raw/scale modes are rejected rather than guessed.
     Thresholds are inclusive: occupied >= occupied_thresh, free <= free_thresh.
     """
+    metadata = _metadata(path.read_text(encoding="utf-8"))
+    return _read_image(metadata, path.parent / metadata["image"])
+
+
+def load_map_pair(text: str, image_name: str, data: bytes, *, max_cells: int) -> OccupancyMap:
+    """Read two user-selected files without resolving a path on the host."""
+    metadata = _metadata(text)
+    if Path(metadata["image"]).name != image_name:
+        raise ValueError("The image filename must match the one referenced in the YAML.")
+    return _read_image(metadata, BytesIO(data), max_cells=max_cells)
+
+
+def _metadata(text: str) -> dict[str, Any]:
     try:
-        metadata = yaml.safe_load(path.read_text(encoding="utf-8"))
+        metadata = yaml.safe_load(text)
     except yaml.YAMLError as error:
-        raise ValueError(f"Invalid map YAML: {path}") from error
+        raise ValueError("Invalid map YAML") from error
     if not isinstance(metadata, dict):
         raise ValueError("Map YAML must contain a mapping")
     if metadata.get("mode", "trinary") != "trinary":
@@ -68,6 +83,12 @@ def load_map(path: Path) -> OccupancyMap:
     image_name = metadata.get("image")
     if not isinstance(image_name, str) or not image_name.strip():
         raise ValueError("Map YAML field 'image' must be a nonempty path")
+    return metadata
+
+
+def _read_image(
+    metadata: dict[str, Any], source: Path | BytesIO, *, max_cells: int | None = None
+) -> OccupancyMap:
     resolution = _number(metadata.get("resolution"), "resolution")
     origin = metadata.get("origin")
     if not isinstance(origin, list) or len(origin) != 3:
@@ -80,7 +101,9 @@ def load_map(path: Path) -> OccupancyMap:
     negate = metadata.get("negate")
     if not isinstance(negate, int | bool) or negate not in (0, 1):
         raise ValueError("Map YAML field 'negate' must be 0 or 1")
-    with Image.open(path.parent / image_name) as image:
+    with Image.open(source) as image:
+        if max_cells is not None and image.width * image.height > max_cells:
+            raise ValueError("Reference exceeds the supported grid dimensions.")
         if image.format not in ("PPM", "PNG") or image.mode != "L" or "transparency" in image.info:
             raise ValueError("Map image must be an opaque 8-bit grayscale PGM or PNG")
         gray = np.asarray(image, dtype=np.float64)

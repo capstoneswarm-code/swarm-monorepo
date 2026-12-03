@@ -106,6 +106,20 @@ def _write_comparison(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compare aligned occupancy maps without ROS")
     commands = parser.add_subparsers(dest="command", required=True)
+    dashboard = commands.add_parser("dashboard", help="Open the local saved-map comparison app")
+    dashboard.add_argument("--port", type=int, default=8780)
+    dashboard.add_argument(
+        "--database",
+        type=Path,
+        default=Path.home() / ".local/share/swarm-dashboard/references.sqlite3",
+    )
+    dashboard.add_argument(
+        "--reference",
+        type=Path,
+        action="append",
+        default=[],
+        help="Seed the library with a measured ROS map YAML or a robot ZIP (repeatable)",
+    )
     warehouse = commands.add_parser(
         "warehouse-demo", help="Generate ranked warehouse alerts and a local visualizer"
     )
@@ -151,7 +165,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        if args.command == "fixtures":
+        if args.command == "dashboard":
+            from swarm_anomaly.dashboard import run_dashboard
+
+            run_dashboard(args.port, args.database, args.reference)
+        elif args.command == "fixtures":
             _write_fixtures(args.output)
         elif args.command == "warehouse-demo":
             write_warehouse_demo(

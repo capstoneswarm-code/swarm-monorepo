@@ -52,6 +52,7 @@
   <header>
     <div class="eyebrow">SWARM / warehouse monitoring</div>
     <h1>$title</h1>
+    <a id="saved-maps" href="/" style="color:white" hidden>Compare saved maps</a>
   </header>
   <main>
     <section class="metrics" aria-label="Snapshot summary">
@@ -73,6 +74,9 @@
         <div class="map-summary">
           <p><strong>Inaccessible regions:</strong> $inaccessible</p>
           <p>Model travel width: $clearance m. Select an alert to locate it and inspect any alternate route.</p>
+          <details id="survey-link"><summary>Compare a robot export</summary>
+            <p>Start <code>swarm-anomaly dashboard</code>, then <a href="http://127.0.0.1:8780/">open saved maps</a>.</p>
+          </details>
           <p><a href="alerts.json">Alert data</a><a href="map.png">Exported map image</a></p>
         </div>
       </section>
@@ -83,6 +87,10 @@
     </div>
   </main>
   <script>
+    if (location.pathname === "/warehouse/") {
+      document.querySelector("#saved-maps").hidden = false;
+      document.querySelector("#survey-link").hidden = true;
+    }
     const cards = document.querySelectorAll(".alert-card");
     const markers = document.querySelectorAll(".alert-marker");
     const routes = document.querySelectorAll(".alternate");

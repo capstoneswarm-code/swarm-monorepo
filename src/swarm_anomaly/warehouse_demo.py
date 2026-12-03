@@ -12,7 +12,7 @@ from swarm_anomaly.warehouse_view import render_warehouse_html, render_warehouse
 
 
 def write_warehouse_demo(
-    output: Path, *, scenario: str = "ranked", required_width: float = 0.6
+    output: Path, *, scenario: str = "ranked", required_width: float = 0.6, quiet: bool = False
 ) -> None:
     layout, reference, scenarios = make_warehouse_scenarios()
     if scenario not in scenarios:
@@ -60,6 +60,8 @@ def write_warehouse_demo(
         render_warehouse_html(layout, observed, analysis, alerts, scenario=scenario),
         encoding="utf-8",
     )
+    if quiet:
+        return
     print(
         f"{len(alerts)} ranked alerts; "
         f"{analysis.unreachable_region_area_m2:.1f} m² of regions inaccessible."
