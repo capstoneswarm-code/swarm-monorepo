@@ -25,7 +25,7 @@ live integration and email/SMS notifications remain future work.
 
 ## Simulation
 
-The first development milestone is one simulated robot building and saving a map.
+The simulator supports single-robot SLAM and two-robot cooperative mapping.
 The Docker setup includes ROS 2 Jazzy, Gazebo Harmonic, SLAM Toolbox, RViz, and
 Nav2's TurtleBot3 example, with a browser desktop for Linux and macOS hosts.
 
@@ -39,10 +39,15 @@ Open <http://localhost:6080/vnc.html?autoconnect=true&resize=scale>. Drive from
 another host terminal with `docker compose exec sim swarm-teleop`, then save a map
 with `docker compose exec sim swarm-save-map`.
 
+For two robots in the nine-pillar room, launch with
+`SWARM_SIM_MODE=multi docker compose up -d --build sim`. Each robot builds its own
+map and exchanges it with the other over TCP. See the [cooperative mapping
+walkthrough](docs/SIMULATION.md#two-robot-cooperative-mapping) for the survey,
+accuracy check, split-corridor survey and sparse warehouse scenario.
+
 See [How to run the SWARM simulation](docs/SIMULATION.md) for the exact first-time
 build commands, everyday startup, driving, map saving, shutdown, troubleshooting,
-recording, and attribution. macOS remains unverified
-until this setup is tested on a Mac.
+recording, and attribution.
 
 ## Physical robot mapping
 
@@ -57,7 +62,8 @@ browser map viewer.
 - `src/motor_test`: a short test for an individual motor on the physical board.
 
 The Jazzy simulation and Kilted hardware demo run in separate environments. The
-simulation uses ROS domain 42; the hardware instructions use domain 78.
+single-robot simulation uses ROS domain 42. The cooperative simulation uses 42 and 43,
+and the hardware instructions use domain 78.
 
 ## Physical LiDAR tools
 

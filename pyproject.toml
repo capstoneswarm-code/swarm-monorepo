@@ -26,7 +26,7 @@ swarm_anomaly = ["templates/*.html", "templates/*.js", "templates/*.css"]
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-extend-include = ["docker/sim/swarm-rviz-config"]
+extend-include = ["docker/sim/swarm-rviz-config", "docker/sim/swarm-multi-*"]
 # Hardware tools and upstream drivers remain outside the lint scope.
 extend-exclude = [
     "src/fusion_test",

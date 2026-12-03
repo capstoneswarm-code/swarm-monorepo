@@ -329,10 +329,11 @@ def main():
     p.add_argument('--robot', required=True, choices=['swarm1', 'swarm2'])
     p.add_argument('--peer-url', default='http://127.0.0.1:8769')
     p.add_argument('--port', type=int, default=8768)
+    p.add_argument('--use-sim-time', action='store_true', help='Use the Gazebo /clock for ROS stamps and TF')
     args = p.parse_args()
     peer = 'swarm2' if args.robot == 'swarm1' else 'swarm1'
     run_id = os.environ['SWARM_RUN_ID']
-    rclpy.init(args=[])
+    rclpy.init(args=['--ros-args', '-p', 'use_sim_time:=true'] if args.use_sim_time else [])
     node = PeerNode(args.robot, peer, args.peer_url, args.port, run_id)
     try:
         rclpy.spin(node)

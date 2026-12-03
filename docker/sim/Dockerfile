@@ -11,6 +11,8 @@ RUN apt-get update \
         novnc \
         openbox \
         python3-colcon-common-extensions \
+        python3-opencv \
+        python3-scipy \
         ros-jazzy-nav2-bringup \
         ros-jazzy-nav2-minimal-tb3-sim \
         ros-jazzy-navigation2 \
@@ -28,6 +30,7 @@ RUN apt-get update \
     && dpkg-query -W > /opt/swarm/build-packages.txt \
     && rm -rf /var/lib/apt/lists/*
 
+COPY src/cooperative_mapping/core.py src/cooperative_mapping/peer_node.py /opt/swarm/cooperative_mapping/
 COPY docker/sim/swarm-* /usr/local/bin/
 RUN chmod +x /usr/local/bin/swarm-*
 

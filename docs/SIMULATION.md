@@ -89,6 +89,109 @@ docker compose ps
 docker compose logs --tail 100 sim
 ```
 
+## Two-robot cooperative mapping
+
+Start both TurtleBots in the same nine-pillar Gazebo room from the repo root.
+
+```bash
+SWARM_SIM_MODE=multi docker compose up -d --build sim
+```
+
+Open <http://localhost:6080/vnc.html?autoconnect=true&resize=scale>. Gazebo shows
+both robots. RViz shows robot 1's map, which expands to include robot 2's
+observations when the peers align. Each robot runs its own SLAM Toolbox instance
+with 2 cm cells. ROS domains 42 and 43 isolate their scans, commands, transforms
+and raw maps. The existing cooperative peers exchange raw maps over loopback TCP
+on ports 8771 and 8772 and estimate the relative pose from those maps.
+
+**Drive and verify.** Use the two browser terminals titled `swarm1` and `swarm2`
+for keyboard control, or run the following commands from the host for a repeatable
+survey from a fresh start. Wait for both robots to appear and their maps to start
+updating before driving.
+
+```bash
+docker compose exec sim bash -c 'source /opt/ros/jazzy/setup.bash && swarm-multi-drive'
+docker compose exec sim bash -c 'source /opt/ros/jazzy/setup.bash && swarm-multi-check'
+```
+
+The driver follows separate lanes using each robot's odometry and stops at the end.
+The checker reads both live cooperative outputs, counts cells contributed only by
+the peer and checks the estimated relative pose against the two spawn poses. In
+robot 1's merged map it fits circles to occupied cells around the nine surveyed
+Gazebo pillar locations and reports their center errors. The default maximum is
+3 cm per pillar. The room has repeated features, so two maps can appear to align
+in the wrong orientation. The checker tests the pose as well as the pillar locations.
+
+**Save the merged map.** Run this in the browser's general terminal (or enter
+`docker compose exec sim bash` first).
+
+```bash
+mkdir -p /workspace/maps
+ros2 run nav2_map_server map_saver_cli -t /swarm/merged_map -f /workspace/maps/cooperative \
+  --ros-args -p use_sim_time:=true -p save_map_timeout:=10.0
+```
+
+### Split-corridor survey
+
+Start the corridor layout, drive the route, then check the map each robot received.
+
+```bash
+SWARM_SIM_MODE=multi SWARM_WORLD=corridors docker compose up -d --build sim
+docker compose exec sim bash -c 'source /opt/ros/jazzy/setup.bash && swarm-multi-drive'
+docker compose exec sim bash -c 'source /opt/ros/jazzy/setup.bash && swarm-multi-check'
+```
+
+The robots make a loop around the shared junction, then pass between its rows
+of dividers and posts to observe them from both sides. Robot 1 then turns
+west and robot 2 turns east. The bends block direct LiDAR sight into the opposite
+end room. Gazebo positions steer the scripted routes. Each SLAM instance uses its
+own scans and wheel odometry, and the cooperative peers estimate their alignment
+from the raw occupancy maps.
+
+To survey the branches first, start a fresh run with the following layout option,
+then run the same drive and check commands above.
+
+```bash
+SWARM_SIM_MODE=multi SWARM_WORLD=branch-first docker compose up -d --build sim
+```
+
+Robot 1 takes the west branch and robot 2 takes the east branch. Each waits in its
+end room until both arrive. They retrace their routes, survey the middle from
+opposite sides, and park on separate lanes in the junction. Map exchange runs
+throughout. The peers decide when enough shared geometry is visible to align. This
+variant uses a simulated 720-sample LiDAR at 8 Hz and a 1.5 cm local grid.
+The drivers can reverse out of the end rooms, and each local SLAM instance can
+correct its map when it revisits familiar geometry.
+
+The checker reads the published maps from both ROS domains. For each robot, it
+counts cells that were unknown locally and whose published values match the peer's
+observations. It also measures the area contributed beyond the bend in the opposite
+wing. A passing check requires at least 1 m² there on each robot's map and a relative
+pose estimate within 15 cm and 0.08 radians of the Gazebo placement.
+
+**Test a sparse warehouse.** The reconstruction includes a simplified layout with
+parallel racks. Start a fresh run with the following command, run the same drive,
+then check that registration declines the snapshots and each robot keeps its own map.
+
+```bash
+SWARM_SIM_MODE=multi SWARM_WORLD=warehouse docker compose up -d --build sim
+docker compose exec sim bash -c 'source /opt/ros/jazzy/setup.bash && swarm-multi-drive'
+docker compose exec sim bash -c 'source /opt/ros/jazzy/setup.bash && swarm-multi-check --independent'
+```
+
+Use `docker compose down` to stop. To reset, add `--force-recreate` to the startup
+command for the desired world. For a headless survey set `SWARM_HEADLESS=True`
+alongside `SWARM_SIM_MODE=multi`.
+
+If Docker Desktop reports `operation not permitted` when mounting a checkout
+under Documents, run these commands once in your terminal before startup. Docker
+will save maps under the selected directory. The image still builds from the checkout.
+
+```bash
+export SWARM_WORKSPACE="$HOME/.cache/swarm-monorepo/sim-output"
+mkdir -p "$SWARM_WORKSPACE"
+```
+
 ## Drive the virtual robot
 
 In a host terminal inside `swarm-monorepo`, run:
@@ -269,7 +372,7 @@ The environment definition is in [compose.yaml](../compose.yaml) and
 2. Derive an independent ground-truth reference and evaluate the saved map.
 3. Tune SLAM and repeat recorded experiments.
 4. Integrate Joey's physical scan, odometry, and motor interfaces.
-5. Extend to two robots and evaluate accuracy, time reduction, and recovery.
+5. Measure parallel speedup and recovery in two-robot runs.
 
 ## Verified baseline: November 3, 2026
 
@@ -297,8 +400,28 @@ Initial TF and GLSL diagnostics appeared during startup; subsequent transforms
 resolved and the map rendered. If a map stays blank, inspect the current logs and
 topics instead of relying on the desktop health status.
 
-The ROS base image lists amd64 and arm64 variants, but the complete arm64 build
-and macOS runtime have not been tested.
+## Cooperative simulation verification, December 3, 2026
+
+On an Apple Silicon Mac with Docker Desktop, both robots completed the nine-pillar
+survey in a headless run and an independent browser-desktop run. The largest
+pillar-center errors were 2.07 cm and 2.23 cm respectively. In the browser run
+the relative starting-pose estimate was within 3.85 cm and 0.10° of Gazebo's
+placement. Robot 1 gained 550 mapped cells and robot 2 gained 1,094. The merged
+map was saved as a 282 × 260 PGM with its ROS YAML metadata. In the parallel-rack
+layout both robots finished the survey, registration declined the pair, and each
+published map matched its local raw grid.
+
+In the split-corridor run, the peers aligned in the shared junction and both robots
+finished their separate routes. Robot 1 received 5.23 m² beyond the east bend
+from robot 2. Robot 2 received 4.78 m² beyond the west bend from robot 1.
+The final relative pose estimate differed from Gazebo by 1.95 cm and 1.12°.
+These areas count occupied or free map cells that were previously unknown locally.
+
+In the branch-first run, both robots reached opposite end rooms with independent
+maps. They first reported alignment after returning to the central junction. At
+their final parking positions, robot 1 had received 6.28 m² beyond the east
+bend and robot 2 had received 6.85 m² beyond the west bend. The final relative
+pose estimate differed from Gazebo by 4.65 cm and 0.21°.
 
 ## References and provenance
 

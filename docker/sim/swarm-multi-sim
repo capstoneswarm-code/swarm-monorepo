@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""Run two isolated ROS graphs in one Gazebo world, connected by the SWARM peers."""
+
+import argparse
+import math
+import os
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+from xml.etree import ElementTree as ET
+
+import xacro
+import yaml
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
+from launch import LaunchDescription, LaunchService
+from launch.actions import ExecuteProcess, RegisterEventHandler, Shutdown
+from launch.event_handlers import OnProcessExit
+
+TB3 = "nav2_minimal_tb3_sim"
+
+
+def add_box(
+    world: ET.Element,
+    name: str,
+    x: float,
+    y: float,
+    width: float,
+    depth: float,
+    *,
+    height: float = 1.4,
+    yaw: float = 0.0,
+    color: str | None = None,
+) -> None:
+    model = ET.SubElement(world, "model", name=name)
+    ET.SubElement(model, "static").text = "true"
+    ET.SubElement(model, "pose").text = f"{x} {y} {height / 2} 0 0 {yaw}"
+    link = ET.SubElement(model, "link", name="body")
+    for tag in ("visual", "collision"):
+        part = ET.SubElement(link, tag, name=tag)
+        box = ET.SubElement(ET.SubElement(part, "geometry"), "box")
+        ET.SubElement(box, "size").text = f"{width} {depth} {height}"
+        if color and tag == "visual":
+            material = ET.SubElement(part, "material")
+            ET.SubElement(material, "ambient").text = color
+            ET.SubElement(material, "diffuse").text = color
+
+
+def add_corridors(world: ET.Element) -> None:
+    # Continuous outline of the staging room, two dogleg corridors and end rooms.
+    corners = [
+        (-2.6, -2.4),
+        (2.6, -2.4),
+        (2.6, -0.2),
+        (5.1, -0.2),
+        (5.1, 2.8),
+        (6.6, 2.8),
+        (6.6, 4.7),
+        (3.8, 4.7),
+        (3.8, 1.05),
+        (2.6, 1.05),
+        (2.6, 2.1),
+        (-2.6, 2.1),
+        (-2.6, -0.05),
+        (-3.7, -0.05),
+        (-3.7, 3.0),
+        (-5.0, 3.0),
+        (-5.0, 4.4),
+        (-7.1, 4.4),
+        (-7.1, 1.8),
+        (-4.95, 1.8),
+        (-4.95, -1.4),
+        (-2.6, -1.4),
+    ]
+    for i, ((x1, y1), (x2, y2)) in enumerate(zip(corners, corners[1:] + corners[:1], strict=True)):
+        add_box(
+            world,
+            f"wall_{i}",
+            (x1 + x2) / 2,
+            (y1 + y2) / 2,
+            abs(x2 - x1) + 0.10,
+            abs(y2 - y1) + 0.10,
+            height=0.52,
+            color="0.24 0.37 0.47 1",
+        )
+
+    # Narrow, irregular dividers can be scanned from both sides on the shared loop.
+    # Their corners distinguish this junction from the repetitive aisle segments.
+    dividers = [
+        (-1.62, 0.78, 0.55, 0.07, 12),
+        (-1.42, 0.94, 0.08, 0.28, 12),
+        (-0.89, 1.06, 0.30, 0.08, -22),
+        (-0.44, 0.78, 0.46, 0.08, -17),
+        (-0.26, 0.89, 0.07, 0.26, -17),
+        (0.42, 1.02, 0.37, 0.08, 26),
+        (0.52, 0.88, 0.07, 0.31, 26),
+        (1.10, 0.70, 0.25, 0.08, -15),
+        (1.62, 1.02, 0.37, 0.08, 24),
+        (-1.65, -0.86, 0.34, 0.08, -30),
+        (-1.48, -0.98, 0.07, 0.27, -30),
+        (-0.94, -1.16, 0.45, 0.07, 12),
+        (-0.54, -0.78, 0.26, 0.08, 31),
+        (-0.09, -1.00, 0.42, 0.08, -8),
+        (0.10, -1.11, 0.07, 0.26, -8),
+        (0.69, -0.75, 0.32, 0.08, -33),
+        (1.19, -1.13, 0.26, 0.07, 26),
+        (1.60, -0.81, 0.40, 0.08, 8),
+        (-1.19, 0.00, 0.31, 0.07, -9),
+        (-0.35, 0.04, 0.37, 0.07, 13),
+        (0.51, -0.03, 0.18, 0.11, 22),
+        (1.50, 0.00, 0.27, 0.09, -12),
+        (-6.55, 3.80, 0.35, 0.28, 14),
+        (6.00, 4.15, 0.34, 0.26, -16),
+    ]
+    for i, (x, y, width, depth, angle) in enumerate(dividers):
+        add_box(
+            world,
+            f"divider_{i}",
+            x,
+            y,
+            width,
+            depth,
+            height=0.31,
+            yaw=math.radians(angle),
+            color="0.72 0.51 0.31 1",
+        )
+
+    # Posts beside the dividers form asymmetric groups visible from both survey lanes.
+    posts = [
+        (-1.80, 1.19),
+        (-1.58, 1.21),
+        (-1.16, 0.79),
+        (-0.88, 0.76),
+        (-0.69, 1.12),
+        (-0.01, 1.12),
+        (0.17, 0.79),
+        (0.74, 0.85),
+        (1.10, 1.17),
+        (1.43, 0.78),
+        (-1.85, -1.22),
+        (-1.27, -0.89),
+        (-1.20, -1.19),
+        (-0.65, -1.16),
+        (-0.31, -0.74),
+        (0.25, -1.19),
+        (0.48, -0.89),
+        (0.83, -1.21),
+        (1.40, -0.80),
+        (1.79, -1.19),
+        (-1.65, 0.02),
+        (-0.85, 0.02),
+        (-0.08, -0.03),
+        (0.80, 0.03),
+        (1.11, -0.01),
+    ]
+    for i, (x, y) in enumerate(posts):
+        # Vary square post cross-sections to break symmetry between the aisles.
+        side = (0.075, 0.10, 0.13)[i % 3]
+        add_box(world, f"post_{i}", x, y, side, side, height=0.28, color="0.56 0.51 0.39 1")
+
+
+def world_file(share: Path, folder: Path, scenario: str, gui: bool) -> Path:
+    template = share / "worlds/tb3_sandbox.sdf.xacro"
+    root = ET.fromstring(
+        xacro.process_file(
+            str(template),
+            mappings={
+                "headless": "false" if gui or scenario in ("corridors", "branch-first") else "true"
+            },
+        ).toxml()
+    )
+    world = root.find("world")
+    if scenario != "pillars":
+        world.remove(world.find("model[@name='turtlebot3_world']"))
+    if scenario in ("corridors", "branch-first"):
+        add_corridors(world)
+    elif scenario == "warehouse":
+        # Repeating storage aisles provide an offline low-feature comparison case.
+        for name, x, y, width, depth in (
+            ("north", 0, 5, 14, 0.15),
+            ("south", 0, -5, 14, 0.15),
+            ("west", -7, 0, 0.15, 10),
+            ("east", 7, 0, 0.15, 10),
+            ("rack_north", 0, 2.3, 8, 0.6),
+            ("rack_south", 0, -2.3, 8, 0.6),
+        ):
+            add_box(world, name, x, y, width, depth)
+
+    for index, name in enumerate(("swarm1", "swarm2")):
+        robot = ET.fromstring(
+            xacro.process_file(
+                str(share / "urdf/gz_waffle.sdf.xacro"), mappings={"namespace": name}
+            ).toxml()
+        ).find("model")
+        robot.set("name", name)
+        # The corridor survey starts in single file along the northern edge of the junction.
+        y = -0.52 if index == 0 else 0.52
+        x = -1.65
+        if scenario == "corridors":
+            x, y = (-2.20 if index == 0 else -0.22), 1.62
+        elif scenario == "branch-first":
+            x, y = (-0.55, -0.41) if index == 0 else (0.55, 0.40)
+        robot.find("pose").text = f"{x} {y} 0.01 0 0 0"
+        # SLAM uses the laser. Skip the unused depth camera on software-rendered hosts.
+        for link in robot.findall("link"):
+            for sensor in link.findall("sensor[@type='depth']"):
+                link.remove(sensor)
+        if scenario == "branch-first":
+            laser = robot.find(".//sensor[@type='gpu_lidar']")
+            laser.find("update_rate").text = "8"
+            laser.find("ray/scan/horizontal/samples").text = "720"
+        world.append(robot)
+    output = folder / "shared.sdf"
+    ET.ElementTree(root).write(output, encoding="utf-8", xml_declaration=True)
+    return output
+
+
+def executable(package: str, name: str) -> str:
+    return str(Path(get_package_prefix(package)) / "lib" / package / name)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--world",
+        choices=("pillars", "warehouse", "corridors", "branch-first"),
+        default=os.environ.get("SWARM_WORLD", "pillars"),
+    )
+    parser.add_argument(
+        "--headless", action="store_true", help="omit Gazebo, RViz and terminal windows"
+    )
+    args = parser.parse_args()
+    gui = not args.headless and os.environ.get("SWARM_HEADLESS", "false").lower() != "true"
+    share = Path(get_package_share_directory(TB3))
+    peer_script = Path("/opt/swarm/cooperative_mapping/peer_node.py")
+    run_id = uuid4().hex
+    with TemporaryDirectory(prefix="swarm-multi-") as temp:
+        folder = Path(temp)
+        world = world_file(share, folder, args.world, gui)
+        gz_env = {
+            "GZ_SIM_RESOURCE_PATH": os.pathsep.join(
+                [
+                    str(share / "models"),
+                    str(share.parent),
+                    os.environ.get("GZ_SIM_RESOURCE_PATH", ""),
+                ]
+            )
+        }
+        actions = []
+
+        def start(cmd: list[str], env: dict[str, str], *, critical: bool = True) -> None:
+            process = ExecuteProcess(cmd=cmd, additional_env=env, output="screen")
+            if critical:
+                actions.append(
+                    RegisterEventHandler(
+                        OnProcessExit(
+                            target_action=process, on_exit=[Shutdown(reason=f"{cmd[0]} exited")]
+                        )
+                    )
+                )
+            actions.append(process)
+
+        start(["gz", "sim", "-r", "-s", "--headless-rendering", str(world)], gz_env)
+        if gui:
+            start(["gz", "sim", "-g"], gz_env, critical=False)
+        params = yaml.safe_load(
+            (
+                Path(get_package_share_directory("slam_toolbox"))
+                / "config/mapper_params_online_async.yaml"
+            ).read_text()
+        )
+        params["slam_toolbox"]["ros__parameters"].update(
+            use_sim_time=True,
+            use_lifecycle_manager=True,
+            resolution=0.02,
+            map_update_interval=1.0,
+            minimum_time_interval=0.12,
+            do_loop_closing=False,
+            minimum_travel_distance=0.08,
+            minimum_travel_heading=0.12,
+            max_laser_range=12.0,
+        )
+        if args.world == "branch-first":
+            # Revisiting the central room after the long branches gives each local
+            # mapper an opportunity to close its loop before matching peer maps.
+            params["slam_toolbox"]["ros__parameters"].update(
+                resolution=0.015,
+                minimum_time_interval=0.10,
+                minimum_travel_distance=0.06,
+                minimum_travel_heading=0.08,
+                coarse_angle_resolution=0.01745,
+                fine_search_angle_offset=0.00175,
+                scan_buffer_size=25,
+                do_loop_closing=True,
+                loop_search_maximum_distance=0.75,
+                loop_match_minimum_response_coarse=0.70,
+                loop_match_minimum_response_fine=0.75,
+            )
+        mapping = folder / "slam.yaml"
+        mapping.write_text(yaml.safe_dump(params))
+        # Jazzy's supplied URDF uses flat mesh paths; the assets live in the model folder.
+        robot_model = ET.parse(share / "urdf/turtlebot3_waffle.urdf")
+        for mesh in robot_model.iter("mesh"):
+            filename = Path(mesh.attrib["filename"]).name
+            asset = Path("models/turtlebot3_model/meshes") / filename
+            if (share / asset).is_file():
+                mesh.set("filename", f"package://{TB3}/{asset}")
+        robot_description = ET.tostring(robot_model.getroot(), encoding="unicode")
+        description = folder / "robot.yaml"
+        description.write_text(
+            yaml.safe_dump(
+                {
+                    "robot_state_publisher": {
+                        "ros__parameters": {
+                            "robot_description": robot_description,
+                            "use_sim_time": True,
+                        }
+                    }
+                }
+            )
+        )
+        template = yaml.safe_load((share / "configs/turtlebot3_waffle_bridge.yaml").read_text())
+        for index, robot in enumerate(("swarm1", "swarm2")):
+            domain = 42 + index
+            port = 8771 + index
+            env = {"ROS_DOMAIN_ID": str(domain), "SWARM_RUN_ID": f"{run_id}-{robot}"}
+            entries = []
+            for entry in template:
+                topic = entry["topic_name"].strip("/")
+                entries.append(
+                    {
+                        "ros_topic_name": "/" + topic,
+                        "gz_topic_name": "/clock" if topic == "clock" else f"/{robot}/{topic}",
+                        **{k: v for k, v in entry.items() if k != "topic_name"},
+                    }
+                )
+            bridge = folder / f"{robot}-bridge.yaml"
+            bridge.write_text(yaml.safe_dump(entries))
+            start(
+                [
+                    executable("ros_gz_bridge", "parameter_bridge"),
+                    "--ros-args",
+                    "-p",
+                    f"config_file:={bridge}",
+                ],
+                env,
+            )
+            start(
+                [
+                    executable("robot_state_publisher", "robot_state_publisher"),
+                    "--ros-args",
+                    "--params-file",
+                    str(description),
+                ],
+                env,
+            )
+            start(
+                [
+                    executable("slam_toolbox", "async_slam_toolbox_node"),
+                    "--ros-args",
+                    "-r",
+                    "__node:=slam_toolbox",
+                    "--params-file",
+                    str(mapping),
+                ],
+                env,
+            )
+            start(
+                [
+                    executable("nav2_lifecycle_manager", "lifecycle_manager"),
+                    "--ros-args",
+                    "-p",
+                    "autostart:=true",
+                    "-p",
+                    "use_sim_time:=true",
+                    "-p",
+                    "node_names:=[slam_toolbox]",
+                    "-p",
+                    "bond_timeout:=0.0",
+                ],
+                env,
+            )
+            start(
+                [
+                    "python3",
+                    str(peer_script),
+                    "--robot",
+                    robot,
+                    "--port",
+                    str(port),
+                    "--peer-url",
+                    f"http://127.0.0.1:{8772 - index}",
+                    "--use-sim-time",
+                ],
+                env,
+            )
+            if gui:
+                start(
+                    [
+                        "xterm",
+                        "-geometry",
+                        f"60x8+{index * 385}+0",
+                        "-title",
+                        f"{robot} | i forward, j/l turn, k stop",
+                        "-e",
+                        "ros2",
+                        "run",
+                        "teleop_twist_keyboard",
+                        "teleop_twist_keyboard",
+                        "--ros-args",
+                        "-p",
+                        "speed:=0.2",
+                        "-p",
+                        "turn:=0.5",
+                    ],
+                    env,
+                    critical=False,
+                )
+        if gui and os.environ.get("SWARM_RVIZ", "true").lower() != "false":
+            view = Path(subprocess.check_output(["swarm-rviz-config"], text=True).strip())
+            config = yaml.safe_load(view.read_text())
+            for display in config["Visualization Manager"]["Displays"]:
+                if display["Name"] == "Map":
+                    display["Topic"]["Value"] = "/swarm/merged_map"
+            rviz = folder / "cooperative.rviz"
+            rviz.write_text(yaml.safe_dump(config))
+            start(
+                ["rviz2", "-d", str(rviz), "--ros-args", "-p", "use_sim_time:=true"],
+                {"ROS_DOMAIN_ID": "42"},
+                critical=False,
+            )
+        service = LaunchService(argv=[])
+        service.include_launch_description(LaunchDescription(actions))
+        return service.run()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

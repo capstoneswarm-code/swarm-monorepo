@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Drive the two simulated robots along the selected survey routes."""
+
+import argparse
+import math
+import os
+import signal
+import time
+
+from geometry_msgs.msg import Twist
+from gz.msgs10.pose_v_pb2 import Pose_V
+from gz.transport13 import Node as GazeboNode
+from nav_msgs.msg import Odometry
+from rclpy.context import Context
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+
+
+class LaneDrive:
+    def __init__(self, domain: int, world: str = "pillars") -> None:
+        self.context = Context()
+        self.context.init(domain_id=domain)
+        self.node = Node(f"sim_lane_drive_{domain}", context=self.context)
+        self.executor = SingleThreadedExecutor(context=self.context)
+        self.executor.add_node(self.node)
+        self.publisher = self.node.create_publisher(Twist, "/cmd_vel", 1)
+        self.pose: tuple[float, float, float] | None = None
+        self.pose_received = 0.0
+        self.return_route: list[tuple[float, float]] = []
+        self.branch_first = world == "branch-first"
+        if world in ("corridors", "branch-first"):
+            # Gazebo poses only steer the scripted survey. Each SLAM peer estimates its
+            # map and inter-robot transform from its own scan/odometry data.
+            self.robot_name = "swarm1" if domain == 42 else "swarm2"
+            self.gazebo = GazeboNode()
+            if not self.gazebo.subscribe(
+                Pose_V, "/world/default/dynamic_pose/info", self.on_world_pose
+            ):
+                raise RuntimeError("Cannot subscribe to the Gazebo robot poses")
+            shared = [
+                (2.17, 1.62),
+                (2.17, -1.83),
+                (-2.18, -1.83),
+                (-2.18, 0.40),
+                (2.17, 0.40),
+                (2.17, -0.41),
+                (-2.18, -0.41),
+            ]
+            if domain == 42:
+                branch = [
+                    (-2.18, -0.72),
+                    (-4.32, -0.72),
+                    (-4.32, 2.38),
+                    (-6.05, 2.38),
+                    (-6.05, 3.58),
+                ]
+            else:
+                branch = [(2.15, 0.47), (4.46, 0.49), (4.46, 3.57), (5.90, 3.57)]
+            if world == "branch-first":
+                route = ([(-2.18, -0.41)] if domain == 42 else []) + branch
+                # Enter the common clockwise loop half a lap apart, then scan the two
+                # inner lanes and park in the middle. Wait for both distal rooms first.
+                corners = [(-2.18, 1.62), (2.15, 1.62), (2.15, -1.83), (-2.18, -1.83)]
+                if domain == 42:
+                    lanes = [
+                        (-2.18, 0.40),
+                        (2.15, 0.40),
+                        (2.15, -0.41),
+                        (-2.18, -0.41),
+                        (-2.18, 0.40),
+                        (-0.75, 0.40),
+                    ]
+                else:
+                    corners = corners[2:] + corners[:2]
+                    lanes = [
+                        (2.15, -0.41),
+                        (-2.18, -0.41),
+                        (-2.18, 0.40),
+                        (2.15, 0.40),
+                        (2.15, -0.41),
+                        (0.75, -0.41),
+                    ]
+                self.return_route = list(reversed(branch[:-1])) + corners + lanes
+            else:
+                route = shared + ([(-2.18, 0.47)] if domain == 43 else []) + branch
+        else:
+            self.subscription = self.node.create_subscription(
+                Odometry, "/odom", self.on_odom, qos_profile_sensor_data
+            )
+            outer_lane = -1.08 if domain == 42 else 1.08
+            route = [(3.3, 0.0), (3.3, outer_lane), (0.0, outer_lane), (0.0, 0.0)]
+        self.waypoints = iter(route)
+        self.goal = next(self.waypoints)
+
+    def on_world_pose(self, msg: Pose_V) -> None:
+        for model in msg.pose:
+            if model.name == self.robot_name:
+                q = model.orientation
+                yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+                self.pose = (model.position.x, model.position.y, yaw)
+                self.pose_received = time.monotonic()
+                break
+
+    def on_odom(self, msg: Odometry) -> None:
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        self.pose = (
+            p.x,
+            p.y,
+            math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)),
+        )
+        self.pose_received = time.monotonic()
+
+    def step(self) -> None:
+        self.executor.spin_once(timeout_sec=0.01)
+        cmd = Twist()
+        if self.goal and self.pose and time.monotonic() - self.pose_received < 1.0:
+            x, y, yaw = self.pose
+            dx, dy = self.goal[0] - x, self.goal[1] - y
+            distance = math.hypot(dx, dy)
+            if distance < 0.045:
+                print(f"Domain {self.context.get_domain_id()} reached {self.goal}", flush=True)
+                self.goal = next(self.waypoints, None)
+            else:
+                error = math.remainder(math.atan2(dy, dx) - yaw, math.tau)
+                direction = 1.0
+                if self.branch_first and abs(error) > math.pi / 2:
+                    # The 360-degree LiDAR can survey a dead end on the way in and
+                    # back out. Avoid spinning the wheels through a U-turn in place.
+                    error = math.remainder(error + math.pi, math.tau)
+                    direction = -1.0
+                max_yaw = 0.65 if self.branch_first else 1.0
+                cmd.angular.z = max(-max_yaw, min(max_yaw, 2.8 * error))
+                if abs(error) < 0.28:
+                    cmd.linear.x = direction * min(0.28, 0.9 * distance)
+        self.publisher.publish(cmd)
+
+    def close(self) -> None:
+        self.publisher.publish(Twist())
+        self.executor.shutdown()
+        self.node.destroy_node()
+        self.context.shutdown()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--world",
+        choices=("pillars", "warehouse", "corridors", "branch-first"),
+        default=os.environ.get("SWARM_WORLD", "pillars"),
+    )
+    world = parser.parse_args().world
+    drives = [LaneDrive(42, world), LaneDrive(43, world)]
+    try:
+        deadline = time.monotonic() + (570 if world == "branch-first" else 300)
+        while any(d.goal or d.return_route for d in drives):
+            if all(d.goal is None for d in drives):
+                print("Both branch surveys complete. Returning to the middle.", flush=True)
+                for drive in drives:
+                    drive.waypoints = iter(drive.return_route)
+                    drive.goal = next(drive.waypoints)
+                    drive.return_route = []
+            for drive in drives:
+                drive.step()
+            if time.monotonic() > deadline:
+                raise RuntimeError(
+                    "Drive timed out. Check that both robots are running at their demo starts."
+                )
+            time.sleep(0.03)
+    finally:
+        for drive in drives:
+            drive.close()
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    main()

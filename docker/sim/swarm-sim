@@ -4,6 +4,15 @@ set -eo pipefail
 # shellcheck source=/dev/null
 source /opt/ros/jazzy/setup.bash
 set -u
+case "${SWARM_SIM_MODE:-single}" in
+    multi) exec swarm-multi-sim "$@" ;;
+    single) ;;
+    *)
+        echo "SWARM_SIM_MODE must be single or multi" >&2
+        exit 2
+        ;;
+esac
+
 rviz_config="${SWARM_RVIZ_CONFIG:-$(swarm-rviz-config)}"
 
 # Nav2 supplies the first test world and robot; no physical hardware is required.

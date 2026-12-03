@@ -8,7 +8,7 @@ services:
     ports:
       - "127.0.0.1:${SWARM_DESKTOP_PORT:-6080}:6080"
     volumes:
-      - .:/workspace
+      - "${SWARM_WORKSPACE:-.}:/workspace"
     environment:
       HOME: /tmp/swarm-home
       DISPLAY: :99
@@ -19,6 +19,9 @@ services:
       ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
       SWARM_AUTOSTART_SIM: ${SWARM_AUTOSTART_SIM:-1}
       SWARM_DESKTOP_PORT: ${SWARM_DESKTOP_PORT:-6080}
+      SWARM_HEADLESS: ${SWARM_HEADLESS:-False}
+      SWARM_SIM_MODE: ${SWARM_SIM_MODE:-single}
+      SWARM_WORLD: ${SWARM_WORLD:-pillars}
       SWARM_SCREEN: ${SWARM_SCREEN:-1600x900x24}
     shm_size: 1gb
     cpus: 4

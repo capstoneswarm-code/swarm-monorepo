@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Check the live peer outputs against the Gazebo scene, independently of registration."""
+
+import argparse
+import json
+import math
+import sys
+import time
+from pathlib import Path
+from typing import Any
+from urllib.request import urlopen
+from xml.etree import ElementTree as ET
+
+import numpy as np
+from ament_index_python.packages import get_package_share_directory
+from nav_msgs.msg import OccupancyGrid
+from rclpy.context import Context
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from scipy.optimize import least_squares
+from std_msgs.msg import String
+
+sys.path.insert(0, "/opt/swarm/cooperative_mapping")
+from core import Grid, inverse, register, transform  # noqa: E402
+
+
+def packet(port: int, endpoint: str) -> dict[str, Any]:
+    with urlopen(f"http://127.0.0.1:{port}/{endpoint}", timeout=3) as response:
+        return json.load(response)
+
+
+class Monitor:
+    def __init__(self, domain: int) -> None:
+        self.context = Context()
+        self.context.init(domain_id=domain)
+        self.node = Node(f"check_sim_{domain}", context=self.context)
+        self.executor = SingleThreadedExecutor(context=self.context)
+        self.executor.add_node(self.node)
+        self.status = ""
+        self.grid: Grid | None = None
+        qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.node.create_subscription(String, "/swarm/status", self.on_status, qos)
+        self.node.create_subscription(OccupancyGrid, "/swarm/merged_map", self.on_map, qos)
+
+    def on_status(self, msg: String) -> None:
+        self.status = msg.data
+
+    def on_map(self, msg: OccupancyGrid) -> None:
+        origin = msg.info.origin
+        self.grid = Grid(
+            np.array(msg.data, np.int8).reshape(msg.info.height, msg.info.width),
+            msg.info.resolution,
+            origin.position.x,
+            origin.position.y,
+            2 * math.atan2(origin.orientation.z, origin.orientation.w),
+        )
+
+    def close(self) -> None:
+        self.executor.shutdown()
+        self.node.destroy_node()
+        self.context.shutdown()
+
+
+def lookup(grid: Grid, points: np.ndarray) -> np.ndarray:
+    rows, cols = grid.cells(points).T
+    h, w = grid.data.shape
+    valid = (cols >= 0) & (cols < w) & (rows >= 0) & (rows < h)
+    values = np.full(len(cols), -1, dtype=np.int8)
+    values[valid] = grid.data[rows[valid], cols[valid]]
+    return values
+
+
+def peer_only_points(merged: Grid, local: Grid, peer: Grid, pose: tuple[float, ...]) -> np.ndarray:
+    rows, cols = np.nonzero(merged.data >= 0)
+    p = merged.points(rows, cols)
+    other = lookup(peer, transform(p, inverse(pose)))
+    return p[(lookup(local, p) < 0) & (other == merged.data[rows, cols])]
+
+
+def pillar_errors(merged: Grid, robot_start: tuple[float, ...]) -> dict[str, float | None]:
+    model = (
+        Path(get_package_share_directory("nav2_minimal_tb3_sim"))
+        / "models/turtlebot3_world/model.sdf"
+    )
+    rows, cols = np.nonzero(merged.data >= 65)
+    walls = merged.points(rows, cols)
+    errors = {}
+    for cylinder in ET.parse(model).iter("collision"):
+        radius = cylinder.findtext("geometry/cylinder/radius")
+        if radius is None:
+            continue
+        xy = [float(v) for v in cylinder.findtext("pose").split()[:2]]
+        expected = transform(np.asarray([xy]), inverse(robot_start))[0]
+        # Use truth only to associate the pillar. Fit its centre from the occupied samples.
+        r = float(radius)
+        samples = walls[np.linalg.norm(walls - expected, axis=1) < r + 0.09]
+        error = None
+        if len(samples) >= 8:
+            fit = least_squares(
+                lambda center, samples=samples, r=r: np.linalg.norm(samples - center, axis=1) - r,
+                samples.mean(axis=0),
+                loss="soft_l1",
+                f_scale=merged.resolution,
+            )
+            offsets = samples - fit.x
+            directions = np.arctan2(offsets[:, 1], offsets[:, 0])
+            if len(np.unique(np.floor(directions / (math.pi / 4)))) >= 4:
+                error = round(float(np.linalg.norm(fit.x - expected)) * 100, 2)
+        errors[cylinder.attrib["name"]] = error
+    return errors
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--independent", action="store_true", help="check the warehouse fallback")
+    parser.add_argument("--timeout", type=float, default=90)
+    parser.add_argument(
+        "--max-pillar-error-cm",
+        type=float,
+        default=3.0,
+        help="maximum accepted error for each of the nine fitted pillar centers (default: 3 cm)",
+    )
+    args = parser.parse_args()
+    scenes = list(Path("/tmp").glob("swarm-multi-*/shared.sdf"))
+    if len(scenes) != 1:
+        parser.error("Run inside a fresh multi-robot simulation container.")
+    world = ET.parse(scenes[0]).find("world")
+    starts = []
+    for name in ("swarm1", "swarm2"):
+        pose = list(map(float, world.findtext(f"model[@name='{name}']/pose").split()))
+        starts.append((pose[0], pose[1], pose[5]))
+    corridors = world.find("model[@name='divider_0']") is not None
+    monitors = [Monitor(42), Monitor(43)]
+    try:
+        deadline = time.monotonic() + args.timeout
+        while time.monotonic() < deadline:
+            for m in monitors:
+                m.executor.spin_once(timeout_sec=0.25)
+            mode = "Independent:" if args.independent else "Aligned:"
+            if not all(m.status.startswith(mode) and m.grid is not None for m in monitors):
+                continue
+            states = [packet(port, "state") for port in (8771, 8772)]
+            if any(s["map_age"] is None or s["map_age"] > 5 for s in states):
+                continue
+            raws = [Grid.unpack(packet(port, "map")["grid"]) for port in (8771, 8772)]
+            if args.independent:
+                if states[0]["alignment"] is not None or not all(
+                    m.grid.geometry == g.geometry and np.array_equal(m.grid.data, g.data)
+                    for m, g in zip(monitors, raws, strict=True)
+                ):
+                    continue
+                if register(*raws) is not None:
+                    continue
+                print(
+                    "Registration declined the two raw maps. Each ROS output matches its local map."
+                )
+                return 0
+            alignment = states[0]["alignment"]
+            if not alignment:
+                continue
+            pose = alignment["pose"]
+            xy = transform(np.array([starts[1][:2]]), inverse(starts[0]))[0]
+            translation = float(np.linalg.norm(np.asarray(pose[:2]) - xy))
+            angle = abs(math.remainder(pose[2] - starts[1][2] + starts[0][2], math.tau))
+            unique = [
+                peer_only_points(monitors[0].grid, *raws, pose),
+                peer_only_points(monitors[1].grid, raws[1], raws[0], inverse(pose)),
+            ]
+            gain = [len(points) for points in unique]
+            metrics = {
+                "registration_translation_error_m": translation,
+                "registration_yaw_error_deg": math.degrees(angle),
+                "peer_only_cells": gain,
+                "registration_quality": alignment["quality"],
+            }
+            if corridors:
+                # Behind each bend, on the live published grid of the robot in the other wing.
+                east = transform(unique[0], starts[0])
+                west = transform(unique[1], starts[1])
+                areas = [
+                    ((east[:, 0] > 3.8) & (east[:, 1] > 1.7)).sum()
+                    * monitors[0].grid.resolution ** 2,
+                    ((west[:, 0] < -3.7) & (west[:, 1] > 1.6)).sum()
+                    * monitors[1].grid.resolution ** 2,
+                ]
+                metrics["peer_only_area_behind_bend_m2"] = {
+                    "east_on_robot_1": areas[0],
+                    "west_on_robot_2": areas[1],
+                }
+                if translation < 0.15 and angle < 0.08 and min(areas) >= 1.0:
+                    print(json.dumps(metrics, indent=2))
+                    return 0
+                continue
+            errors = pillar_errors(monitors[0].grid, starts[0])
+            metrics["pillar_center_errors_cm"] = errors
+            print(json.dumps(metrics, indent=2))
+            return (
+                0
+                if (
+                    translation < 0.15
+                    and angle < 0.08
+                    and min(gain) > 0
+                    and len(errors) == 9
+                    and all(
+                        e is not None and e <= args.max_pillar_error_cm for e in errors.values()
+                    )
+                )
+                else 1
+            )
+        print(
+            "Timed out waiting for the requested output mode:",
+            [m.status for m in monitors],
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        for m in monitors:
+            m.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
