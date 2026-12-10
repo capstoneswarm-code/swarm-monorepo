@@ -1,9 +1,14 @@
 "use strict";
 const el = (id) => document.getElementById(id);
-let reference, observed, preview, result, marks, selectedChange, savingObservation;
+let reference, observed, preview, result, marks, savingObservation;
 let refPoints = [],
     obsPoints = [];
+let selectedIndex = -1;
+let alignmentConfirmed = false;
+let filterTimer;
+let comparisonVersion = 0;
 const cursor = new Map();
+const areaFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const ink = {
     free: [247, 249, 249],
     wall: [29, 48, 64],
@@ -55,11 +60,16 @@ function gridInfo(grid) {
 function clearResults() {
     result = null;
     marks = null;
-    selectedChange = null;
+    selectedIndex = -1;
+    el("markers").replaceChildren();
+    el("change-outline").hidden = true;
     el("results").hidden = true;
     el("changes").replaceChildren();
 }
 function clearPreview() {
+    alignmentConfirmed = false;
+    comparisonVersion++;
+    clearTimeout(filterTimer);
     preview = null;
     clearResults();
     el("review").hidden = true;
@@ -101,12 +111,6 @@ function draw(id, grid, overlay = null) {
         }
     }
     ctx.putImageData(pixels, 0, 0);
-    if (id === "change-map" && selectedChange) {
-        const [x0, y0, x1, y1] = selectedChange.bounds_cells;
-        ctx.strokeStyle = "#142535";
-        ctx.lineWidth = Math.max(1, width / 300);
-        ctx.strokeRect(x0 - 1, height - y1 - 1, x1 - x0 + 2, y1 - y0 + 2);
-    }
     const isReference = id === "ref-map";
     if (isReference || id === "obs-map") {
         const size = Math.max(2, Math.min(width, height) * 0.019);
@@ -376,56 +380,163 @@ for (const id of ["ref-map", "obs-map"]) {
         draw(id, id === "ref-map" ? reference : observed);
     };
 }
-el("area").oninput = clearResults;
-el("tolerance").oninput = clearResults;
-el("compare").onclick = () =>
-    work(async () => {
-        clearResults();
-        if (!preview || !el("area").reportValidity() || !el("tolerance").reportValidity()) return;
-        result = await api("compare", {
+function selectChange(index, revealCard = false) {
+    const cards = el("changes").children;
+    if (selectedIndex >= 0) cards[selectedIndex].setAttribute("aria-pressed", "false");
+    selectedIndex = index;
+    const card = cards[index];
+    card.setAttribute("aria-pressed", "true");
+    const { width, height } = reference.meta;
+    const [left, bottom, right, top] = result.changes[index].bounds_cells;
+    const outline = el("change-outline");
+    Object.assign(outline.style, {
+        left: (100 * left) / width + "%",
+        top: 100 - (100 * top) / height + "%",
+        width: (100 * (right - left)) / width + "%",
+        height: (100 * (top - bottom)) / height + "%",
+    });
+    outline.hidden = false;
+    placeMarkers();
+    if (revealCard) {
+        const list = el("changes");
+        const offset = card.getBoundingClientRect().top - list.getBoundingClientRect().top;
+        if (offset < 0) list.scrollTop += offset;
+        else if (offset + card.offsetHeight > list.clientHeight)
+            list.scrollTop += offset + card.offsetHeight - list.clientHeight;
+    }
+}
+
+function placeMarkers() {
+    if (!result || selectedIndex < 0 || el("results").hidden) return;
+    const layer = el("markers");
+    layer.hidden = !el("show-markers").checked;
+    if (layer.hidden) return;
+    const { width, height } = layer.getBoundingClientRect();
+    if (!width || !height) return;
+    const grid = reference.meta;
+    const visible = [];
+    const radius = Math.min(14, width / 2, height / 2);
+    // Place the selected alert first, then the largest alerts that fit at this screen size.
+    const pins = Array.from(layer.children);
+    const selected = pins[selectedIndex];
+    for (const pin of [selected, ...pins.filter((p) => p !== selected)]) {
+        const index = Number(pin.value);
+        pin.setAttribute("aria-pressed", String(index === selectedIndex));
+        if (visible.length >= 12) {
+            pin.hidden = true;
+            continue;
+        }
+        const [left, bottom, right, top] = result.changes[index].bounds_cells;
+        const centerX = ((left + right) / (2 * grid.width)) * width;
+        const centerY = (1 - (bottom + top) / (2 * grid.height)) * height;
+        const x = Math.max(radius, Math.min(width - radius, centerX));
+        const y = Math.max(radius, Math.min(height - radius, centerY));
+        pin.hidden = visible.some(([px, py]) => Math.hypot(px - x, py - y) < 32);
+        if (!pin.hidden) {
+            visible.push([x, y]);
+            pin.style.left = x + "px";
+            pin.style.top = y + "px";
+        }
+    }
+}
+new ResizeObserver(placeMarkers).observe(el("change-surface"));
+el("show-markers").onchange = placeMarkers;
+
+function showResults() {
+    const { changes, total, added, removed, coverage, min_cells } = result;
+    el("alert-total").textContent = total;
+    el("added-count").textContent = added;
+    el("removed-count").textContent = removed;
+    el("coverage").textContent = (coverage * 100).toFixed(1) + "%";
+    const limit = total > changes.length ? `Showing the largest ${changes.length} of ${total}. ` : "";
+    el("result-note").textContent = total
+        ? limit + `Minimum change area: ${min_cells} reference ${min_cells === 1 ? "cell" : "cells"}.`
+        : "No changes meet the current thresholds.";
+    el("show-markers").disabled = !changes.length;
+    el("change-surface").style.setProperty("--ratio", reference.meta.width / reference.meta.height);
+    draw("change-map", reference, preview.alignedGrid);
+    for (const [i, c] of changes.entries()) {
+        const label = c.kind === "added" ? "Added region" : "Removed region";
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "change " + c.kind;
+        card.setAttribute("aria-pressed", "false");
+        const title = document.createElement("strong");
+        title.textContent = `#${i + 1}  ${label}`;
+        const area = document.createElement("span");
+        area.textContent = areaFormat.format(c.area_m2 * 10000) + " cm²";
+        const position = document.createElement("small");
+        position.textContent = `(${c.centroid_m.map((v) => v.toFixed(2)).join(", ")}) m`;
+        card.append(title, area, position);
+        card.onclick = () => selectChange(i);
+        el("changes").append(card);
+
+        const pin = document.createElement("button");
+        pin.type = "button";
+        pin.className = "change-pin " + c.kind;
+        pin.value = String(i);
+        pin.textContent = String(i + 1);
+        pin.setAttribute("aria-label", `Locate alert ${i + 1}, ${label.toLowerCase()}`);
+        pin.onclick = () => selectChange(i, true);
+        el("markers").append(pin);
+    }
+    el("changes").scrollTop = 0;
+    el("results").hidden = false;
+    if (changes.length) selectChange(0);
+}
+async function refreshComparison(version, scroll = false) {
+    try {
+        const next = await api("compare", {
             ...pairBody(),
             transform: preview.transform,
             min_area_cm2: el("area").valueAsNumber,
             tolerance_cm: el("tolerance").valueAsNumber,
         });
-        marks = Uint8Array.from(atob(result.mask), (ch) => ch.charCodeAt(0));
-        draw("change-map", reference, preview.alignedGrid);
-        el("coverage").textContent = (result.coverage * 100).toFixed(1) + "% comparable";
-        el("result-note").textContent =
-            result.added +
-            " added · " +
-            result.removed +
-            " removed candidate regions · Minimum " +
-            result.min_cells +
-            " reference cells" +
-            (result.total > result.changes.length
-                ? ". Showing the largest " + result.changes.length + " of " + result.total + "."
-                : ".");
-        for (const c of result.changes) {
-            const button = document.createElement("button");
-            button.type = "button";
-            button.className = "change";
-            button.setAttribute("aria-pressed", "false");
-            button.textContent =
-                (c.kind === "added" ? "Added" : "Removed") +
-                " · " +
-                +(c.area_m2 * 10000).toFixed(1) +
-                " cm² · (" +
-                c.centroid_m.map((x) => x.toFixed(2)).join(", ") +
-                ") m";
-            button.onclick = () => {
-                el("changes")
-                    .querySelector("[aria-pressed=true]")
-                    ?.setAttribute("aria-pressed", "false");
-                selectedChange = c;
-                button.setAttribute("aria-pressed", "true");
-                draw("change-map", reference, preview.alignedGrid);
-            };
-            el("changes").append(button);
-        }
-        el("results").hidden = false;
-        el("results").scrollIntoView({ block: "start", behavior: "smooth" });
-    });
+        if (version !== comparisonVersion) return;
+        clearResults();
+        result = next;
+        marks = Uint8Array.from(atob(next.mask), (ch) => ch.charCodeAt(0));
+        showResults();
+        if (scroll) el("area").closest(".actions").scrollIntoView({ block: "start", behavior: "smooth" });
+    } catch (error) {
+        if (version !== comparisonVersion) return;
+        clearResults();
+        el("message").textContent = error.message;
+        el("message").hidden = false;
+    }
+}
+
+function filtersChanged() {
+    clearTimeout(filterTimer);
+    const version = ++comparisonVersion;
+    if (!alignmentConfirmed) return;
+    el("message").hidden = true;
+    if (!el("area").validity.valid || !el("tolerance").validity.valid) {
+        clearResults();
+        return;
+    }
+    el("result-note").textContent = "Updating alerts…";
+    filterTimer = setTimeout(() => refreshComparison(version), 200);
+}
+el("area").oninput = filtersChanged;
+el("tolerance").oninput = () => {
+    const value = el("tolerance").valueAsNumber;
+    if (Number.isFinite(value) && value >= 0) {
+        el("tolerance-slider").max = Math.max(30, Math.ceil(value));
+        el("tolerance-slider").value = value;
+    }
+    filtersChanged();
+};
+el("tolerance-slider").oninput = () => {
+    el("tolerance").value = el("tolerance-slider").value;
+    filtersChanged();
+};
+el("compare").onclick = () => {
+    if (!preview || !el("area").reportValidity() || !el("tolerance").reportValidity()) return;
+    clearTimeout(filterTimer);
+    alignmentConfirmed = true;
+    work(() => refreshComparison(++comparisonVersion, true));
+};
 work(async () => {
     let selected;
     try {

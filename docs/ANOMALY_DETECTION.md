@@ -57,14 +57,24 @@ grid. Starting with the same files again reuses their existing library entries.
    **Boundary tolerance** in cm to ignore occupied-cell differences within that distance
    of an occupied cell in the other map. Zero preserves exact cell comparison. A large
    tolerance can hide small obstacles next to a wall. Select **Confirm alignment & compare**.
-   Coverage is the fraction of the reference grid known in both maps. Select a candidate
-   to see its bounding box. The list includes the largest 200 regions and the map shows
-   all retained changes.
+   After confirmation, drag the boundary tolerance slider or type an exact value. Changing
+   either tolerance or minimum area updates the map and alerts using the same alignment.
+   Map coverage is the fraction of the reference grid known in both maps. The results show
+   the change map next to numbered alerts, ordered by physical area. Click a map marker
+   to select its alert, or select a card to locate its bounds on the map. Locations use
+   reference-frame coordinates in metres. The map colors every retained region. It shows
+   up to 12 spaced markers at a time and the list includes the largest 200 regions.
+   Turn off **Show markers** to inspect the occupancy cells underneath.
 
 The app accepts SWARM v1 exports up to 32 MiB with up to four million cells.
 Use `--port PORT` to choose a port and repeat `--reference PATH` to preload named
 ZIP or ROS YAML maps. The **Warehouse demo** tab shows graph-based severity for
 its declared aisles. Physical survey comparisons report changes, area, and location.
+
+The [HH1200 dashboard screenshot](media/hh1200-filtered-alerts.png) compares the
+two-robot hallway scan with the saved single-robot survey. With a 10 cm boundary
+tolerance and a minimum change area of 500 cm², 11 candidate regions remain.
+Alert #2 marks where the hallway appears shorter in the two-robot scan.
 
 ## Run without robot data
 

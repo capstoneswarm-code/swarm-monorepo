@@ -98,35 +98,57 @@
                                 min="0.01"
                                 max="1000000000"
                                 step="any"
+                                required
                             />
                         </div>
-                        <div>
-                            <label for="tolerance">Boundary tolerance (cm)</label
-                            ><input type="number" id="tolerance" value="0" min="0" step="any" />
+                        <div class="tolerance-control">
+                            <label id="tolerance-label" for="tolerance">Boundary tolerance (cm)</label>
+                            <div class="tolerance-inputs">
+                                <input type="range" id="tolerance-slider" min="0" max="30" step="1"
+                                    value="0" aria-labelledby="tolerance-label" />
+                                <input type="number" id="tolerance" value="0" min="0" step="any" required />
+                            </div>
                         </div>
                         <button type="button" id="compare" class="primary" disabled>
                             Confirm alignment &amp; compare
                         </button>
                     </div>
                 </section>
-                <section id="results" class="card stage" hidden>
-                    <div class="heading">
-                        <h2>Detected changes</h2>
-                        <span id="coverage"></span>
+                <section id="results" class="stage" aria-labelledby="result-title" hidden>
+                    <h2 id="result-title">Detected changes</h2>
+                    <dl class="result-metrics">
+                        <div><dt>Alerts</dt><dd id="alert-total"></dd></div>
+                        <div><dt>Added regions</dt><dd id="added-count"></dd></div>
+                        <div><dt>Removed regions</dt><dd id="removed-count"></dd></div>
+                        <div><dt>Map coverage</dt><dd id="coverage"></dd></div>
+                    </dl>
+                    <div class="result-layout">
+                        <section class="card">
+                            <div class="heading">
+                                <h3>Change map</h3>
+                                <label class="marker-toggle">
+                                    <input id="show-markers" type="checkbox" checked /> Show markers
+                                </label>
+                            </div>
+                            <div class="mapbox result-map">
+                                <div id="change-surface">
+                                    <canvas id="change-map" aria-label="Detected changes on the reference grid"></canvas>
+                                    <div id="change-outline" hidden></div>
+                                    <div id="markers"></div>
+                                </div>
+                            </div>
+                            <div class="legend">
+                                <span class="added">Added obstacle</span>
+                                <span class="removed">Removed obstacle</span>
+                                <span class="unknown">Outside known overlap</span>
+                            </div>
+                        </section>
+                        <section class="card">
+                            <div class="heading"><h3>Alerts</h3><span>Largest area first</span></div>
+                            <div id="changes"></div>
+                            <p id="result-note" role="status"></p>
+                        </section>
                     </div>
-                    <p id="result-note" role="status"></p>
-                    <div class="mapbox wide">
-                        <canvas
-                            id="change-map"
-                            aria-label="Detected changes on the reference grid"
-                        ></canvas>
-                    </div>
-                    <div class="legend">
-                        <span class="added">Added obstacle</span
-                        ><span class="removed">Removed obstacle</span
-                        ><span class="unknown">Outside known overlap</span>
-                    </div>
-                    <div id="changes"></div>
                 </section>
             </fieldset>
             <p id="message" role="alert" hidden></p>
